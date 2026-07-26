@@ -1,0 +1,197 @@
+import type {
+  Holding,
+  Lot,
+  PlatformBreakdown,
+  PlatformHolding,
+  PortfolioResponse,
+  PortfolioSummary,
+  Quote,
+} from './types.js'
+import { QTY_EPSILON, roundMoney, roundPrice, safeDiv } from '../util/num.js'
+
+export interface AggregateInput {
+  lots: readonly Lot[]
+  quotes: ReadonlyMap<string, Quote>
+  platformNames: ReadonlyMap<number, string>
+  instrumentNames: ReadonlyMap<string, string | null>
+}
+
+function toPlatformHolding(
+  lot: Lot,
+  platformNames: ReadonlyMap<number, string>,
+  price: number | null,
+): PlatformHolding {
+  const marketValue = price === null ? null : roundMoney(lot.quantity * price)
+  return {
+    platformId: lot.platformId,
+    platformName: platformNames.get(lot.platformId) ?? `#${lot.platformId}`,
+    quantity: lot.quantity,
+    avgCost: lot.avgCost,
+    costBasis: lot.costBasis,
+    marketValue,
+    unrealizedPnl: marketValue === null ? null : roundMoney(marketValue - lot.costBasis),
+    realizedPnl: lot.realizedPnl,
+  }
+}
+
+/**
+ * 把 (symbol, platform) 维度的持仓按 symbol 合并，套上行情算出市值与盈亏。
+ *
+ * 跨平台合并时均价按总成本/总股数重算——同一标的在不同平台的买入成本不同，
+ * 合并均价必须是加权的，不能对各平台均价取平均。
+ */
+export function aggregate(input: AggregateInput): PortfolioResponse {
+  const { lots, quotes, platformNames, instrumentNames } = input
+
+  const bySymbol = new Map<string, Lot[]>()
+  for (const lot of lots) {
+    const list = bySymbol.get(lot.symbol)
+    if (list) list.push(lot)
+    else bySymbol.set(lot.symbol, [lot])
+  }
+
+  const open: Holding[] = []
+  const closed: Holding[] = []
+
+  for (const [symbol, symbolLots] of bySymbol) {
+    const quote = quotes.get(symbol)
+    const price = quote?.price ?? null
+    const prevClose = quote?.prevClose ?? null
+
+    const quantity = symbolLots.reduce((s, l) => s + l.quantity, 0)
+    const costBasis = roundMoney(symbolLots.reduce((s, l) => s + l.costBasis, 0))
+    const realizedPnl = roundMoney(symbolLots.reduce((s, l) => s + l.realizedPnl, 0))
+    const isOpen = quantity > QTY_EPSILON
+
+    const marketValue = isOpen && price !== null ? roundMoney(quantity * price) : isOpen ? null : 0
+    const unrealizedPnl = marketValue === null ? null : roundMoney(marketValue - costBasis)
+    // 今日盈亏用「现价 - 前收」乘持股；手动价场景下这个数意义有限，前端会标注
+    const dayChange =
+      isOpen && price !== null && prevClose !== null ? roundMoney((price - prevClose) * quantity) : null
+
+    const holding: Holding = {
+      symbol,
+      name: instrumentNames.get(symbol) ?? null,
+      quantity,
+      avgCost: isOpen ? roundPrice(costBasis / quantity) : 0,
+      costBasis,
+      price,
+      prevClose,
+      marketValue,
+      unrealizedPnl,
+      unrealizedPnlPct: unrealizedPnl === null ? null : safeDiv(unrealizedPnl, costBasis),
+      dayChange,
+      dayChangePct:
+        price !== null && prevClose !== null ? safeDiv(price - prevClose, prevClose) : null,
+      realizedPnl,
+      weight: null, // 需要总市值，下面统一回填
+      isManualPrice: quote?.isManual ?? false,
+      quoteStale: quote?.stale ?? false,
+      quoteFetchedAt: quote?.fetchedAt ?? null,
+      platforms: symbolLots
+        .filter((l) => l.quantity > QTY_EPSILON || l.realizedPnl !== 0)
+        .map((l) => toPlatformHolding(l, platformNames, price))
+        .sort((a, b) => (b.marketValue ?? 0) - (a.marketValue ?? 0)),
+    }
+
+    if (isOpen) open.push(holding)
+    else closed.push(holding)
+  }
+
+  const totalMarketValue = roundMoney(open.reduce((s, h) => s + (h.marketValue ?? 0), 0))
+  for (const h of open) {
+    h.weight = h.marketValue === null ? null : safeDiv(h.marketValue, totalMarketValue)
+  }
+  open.sort((a, b) => (b.marketValue ?? 0) - (a.marketValue ?? 0))
+  closed.sort((a, b) => b.realizedPnl - a.realizedPnl)
+
+  const totalCostBasis = roundMoney(open.reduce((s, h) => s + h.costBasis, 0))
+  const totalUnrealized = roundMoney(totalMarketValue - totalCostBasis)
+  const totalDayChange = roundMoney(open.reduce((s, h) => s + (h.dayChange ?? 0), 0))
+  // 已实现盈亏要含清仓标的，否则卖光的票收益会凭空消失
+  const totalRealized = roundMoney(
+    [...open, ...closed].reduce((s, h) => s + h.realizedPnl, 0),
+  )
+  const prevMarketValue = roundMoney(totalMarketValue - totalDayChange)
+
+  const summary: PortfolioSummary = {
+    marketValue: totalMarketValue,
+    costBasis: totalCostBasis,
+    unrealizedPnl: totalUnrealized,
+    unrealizedPnlPct: safeDiv(totalUnrealized, totalCostBasis),
+    dayChange: totalDayChange,
+    dayChangePct: safeDiv(totalDayChange, prevMarketValue),
+    realizedPnl: totalRealized,
+    totalPnl: roundMoney(totalUnrealized + totalRealized),
+    holdingCount: open.length,
+    hasMissingPrice: open.some((h) => h.price === null),
+  }
+
+  const platforms = buildPlatformBreakdown([...open, ...closed], platformNames, totalMarketValue)
+
+  const fetchedTimes = [...quotes.values()]
+    .map((q) => q.fetchedAt)
+    .filter((t): t is string => typeof t === 'string')
+  const quotesUpdatedAt = fetchedTimes.length ? fetchedTimes.sort().at(-1)! : null
+
+  return { summary, holdings: open, closedHoldings: closed, platforms, quotesUpdatedAt }
+}
+
+function buildPlatformBreakdown(
+  holdings: readonly Holding[],
+  platformNames: ReadonlyMap<number, string>,
+  totalMarketValue: number,
+): PlatformBreakdown[] {
+  const acc = new Map<number, PlatformBreakdown>()
+
+  for (const h of holdings) {
+    for (const p of h.platforms) {
+      let entry = acc.get(p.platformId)
+      if (!entry) {
+        entry = {
+          platformId: p.platformId,
+          platformName: p.platformName,
+          marketValue: 0,
+          costBasis: 0,
+          unrealizedPnl: 0,
+          realizedPnl: 0,
+          weight: null,
+          holdingCount: 0,
+        }
+        acc.set(p.platformId, entry)
+      }
+      entry.marketValue += p.marketValue ?? 0
+      entry.costBasis += p.costBasis
+      entry.unrealizedPnl += p.unrealizedPnl ?? 0
+      entry.realizedPnl += p.realizedPnl
+      if (p.quantity > QTY_EPSILON) entry.holdingCount += 1
+    }
+  }
+
+  // 补上没有任何流水的平台，让平台管理页能显示 0
+  for (const [id, name] of platformNames) {
+    if (!acc.has(id)) {
+      acc.set(id, {
+        platformId: id,
+        platformName: name,
+        marketValue: 0,
+        costBasis: 0,
+        unrealizedPnl: 0,
+        realizedPnl: 0,
+        weight: 0,
+        holdingCount: 0,
+      })
+    }
+  }
+
+  return [...acc.values()]
+    .map((e) => ({
+      ...e,
+      marketValue: roundMoney(e.marketValue),
+      costBasis: roundMoney(e.costBasis),
+      unrealizedPnl: roundMoney(e.unrealizedPnl),
+      realizedPnl: roundMoney(e.realizedPnl),
+      weight: safeDiv(e.marketValue, totalMarketValue) ?? 0,
+    }))
+    .sort((a, b) => b.marketValue - a.marketValue)
+}

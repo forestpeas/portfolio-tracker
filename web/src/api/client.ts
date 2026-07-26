@@ -1,0 +1,113 @@
+import type {
+  Platform,
+  PortfolioResponse,
+  SymbolSearchResult,
+  Transaction,
+  TransactionType,
+} from '../types'
+
+/** 后端返回的业务错误，message 直接可展示给用户 */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+    },
+  })
+
+  if (res.status === 204) return undefined as T
+
+  const text = await res.text()
+  const data = text ? JSON.parse(text) : null
+
+  if (!res.ok) {
+    const message = (data && typeof data.error === 'string' && data.error) || `请求失败（${res.status}）`
+    throw new ApiError(res.status, message, data?.details)
+  }
+  return data as T
+}
+
+const body = (payload: unknown) => JSON.stringify(payload)
+
+export const api = {
+  // 平台
+  listPlatforms: () => request<{ items: Platform[] }>('/platforms').then((r) => r.items),
+  createPlatform: (input: { name: string; note?: string | null }) =>
+    request<Platform>('/platforms', { method: 'POST', body: body(input) }),
+  updatePlatform: (id: number, input: { name?: string; note?: string | null }) =>
+    request<Platform>(`/platforms/${id}`, { method: 'PATCH', body: body(input) }),
+  deletePlatform: (id: number) => request<void>(`/platforms/${id}`, { method: 'DELETE' }),
+
+  // 流水
+  listTransactions: (filter: {
+    symbol?: string
+    platformId?: number
+    from?: string
+    to?: string
+    type?: TransactionType
+    limit?: number
+    offset?: number
+  } = {}) => {
+    const qs = new URLSearchParams()
+    for (const [k, v] of Object.entries(filter)) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
+    }
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<{ items: Transaction[]; total: number }>(`/transactions${suffix}`)
+  },
+  createTransaction: (input: TransactionInput) =>
+    request<Transaction>('/transactions', { method: 'POST', body: body(input) }),
+  updateTransaction: (id: number, input: TransactionInput) =>
+    request<Transaction>(`/transactions/${id}`, { method: 'PATCH', body: body(input) }),
+  deleteTransaction: (id: number) => request<void>(`/transactions/${id}`, { method: 'DELETE' }),
+  availableQuantity: (symbol: string, platformId: number, tradeDate?: string) => {
+    const qs = new URLSearchParams({ symbol, platformId: String(platformId) })
+    if (tradeDate) qs.set('tradeDate', tradeDate)
+    return request<{ symbol: string; platformId: number; available: number }>(
+      `/transactions/available?${qs}`,
+    )
+  },
+
+  // 组合
+  getPortfolio: (refresh = false) =>
+    request<PortfolioResponse>(`/portfolio${refresh ? '?refresh=1' : ''}`),
+
+  // 行情
+  refreshQuotes: () =>
+    request<{ refreshed: number; failed: string[] }>('/quotes/refresh', { method: 'POST' }),
+  setManualPrice: (symbol: string, price: number) =>
+    request<unknown>(`/quotes/${encodeURIComponent(symbol)}/manual`, {
+      method: 'PUT',
+      body: body({ price }),
+    }),
+  clearManualPrice: (symbol: string) =>
+    request<void>(`/quotes/${encodeURIComponent(symbol)}/manual`, { method: 'DELETE' }),
+
+  searchSymbols: (q: string) =>
+    request<{ items: SymbolSearchResult[] }>(`/symbols/search?q=${encodeURIComponent(q)}`).then(
+      (r) => r.items,
+    ),
+}
+
+export interface TransactionInput {
+  platformId: number
+  symbol: string
+  type: TransactionType
+  tradeDate: string
+  quantity: number
+  price: number
+  fee: number
+  note: string | null
+}

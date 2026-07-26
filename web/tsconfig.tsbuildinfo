@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/types.ts","./src/api/client.ts","./src/components/erroralert.tsx","./src/components/modal.tsx","./src/components/symbolinput.tsx","./src/components/transactionform.tsx","./src/hooks/useasyncdata.ts","./src/pages/dashboard.tsx","./src/pages/platforms.tsx","./src/pages/transactions.tsx","./src/utils/format.ts"],"version":"5.9.3"}
