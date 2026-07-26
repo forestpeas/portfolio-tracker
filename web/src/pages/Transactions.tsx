@@ -20,6 +20,13 @@ interface Filter {
 
 const EMPTY_FILTER: Filter = { symbol: '', platformId: '', type: '', from: '', to: '' }
 
+/** 流水类型的展示口径：标签文字 + 胶囊配色 */
+const TYPE_META: Record<TransactionType, { label: string; className: string }> = {
+  BUY: { label: '买入', className: 'tag--buy' },
+  SELL: { label: '卖出', className: 'tag--sell' },
+  DIVIDEND: { label: '分红', className: 'tag--dividend' },
+}
+
 export function Transactions() {
   const [filter, setFilter] = useState<Filter>(EMPTY_FILTER)
   const [showForm, setShowForm] = useState(false)
@@ -49,19 +56,27 @@ export function Transactions() {
   }, [data?.platforms])
 
   const remove = (t: Transaction) => {
-    const dir = t.type === 'BUY' ? '买入' : '卖出'
     confirm({
-      title: '删除交易',
+      title: t.type === 'DIVIDEND' ? '删除分红' : '删除交易',
       danger: true,
       confirmLabel: '删除',
-      message: (
-        <>
-          确定删除 <strong>{t.tradeDate}</strong> 这笔 <strong>{t.symbol}</strong> {dir}
-          （{formatQty(t.quantity)} 股 @ {formatPrice(t.price)}）？
-          <br />
-          删除后所有持仓和盈亏数字会重新计算。
-        </>
-      ),
+      message:
+        t.type === 'DIVIDEND' ? (
+          <>
+            确定删除 <strong>{t.tradeDate}</strong> 这笔 <strong>{t.symbol}</strong> 分红
+            （{formatQty(t.quantity)} 股 × {formatPrice(t.price)}/股）？
+            <br />
+            删除后总回报里的累计分红会相应减少。
+          </>
+        ) : (
+          <>
+            确定删除 <strong>{t.tradeDate}</strong> 这笔 <strong>{t.symbol}</strong>{' '}
+            {t.type === 'BUY' ? '买入' : '卖出'}
+            （{formatQty(t.quantity)} 股 @ {formatPrice(t.price)}）？
+            <br />
+            删除后所有持仓和盈亏数字会重新计算。
+          </>
+        ),
       onConfirm: async () => {
         try {
           await api.deleteTransaction(t.id)
@@ -150,7 +165,7 @@ export function Transactions() {
         </div>
         <div className="field">
           <label className="field__label" htmlFor={fid('f-type')}>
-            方向
+            类型
           </label>
           <select
             id={fid('f-type')}
@@ -160,6 +175,7 @@ export function Transactions() {
             <option value="">全部</option>
             <option value="BUY">买入</option>
             <option value="SELL">卖出</option>
+            <option value="DIVIDEND">分红</option>
           </select>
         </div>
         <div className="field">
@@ -199,10 +215,10 @@ export function Transactions() {
                 <th>日期</th>
                 <th>代码</th>
                 <th>平台</th>
-                <th>方向</th>
+                <th>类型</th>
                 <th>数量</th>
-                <th>成交价</th>
-                <th>费用</th>
+                <th>单价</th>
+                <th>费用 / 税</th>
                 <th>金额</th>
                 <th>备注</th>
                 <th />
@@ -211,7 +227,9 @@ export function Transactions() {
             <tbody>
               {data?.txs.items.map((t) => {
                 const gross = t.quantity * t.price
+                // 买入是支出，卖出是到手，分红是税后到手——都用同一列展示净额
                 const net = t.type === 'BUY' ? gross + t.fee : gross - t.fee
+                const meta = TYPE_META[t.type]
                 return (
                   <tr key={t.id}>
                     <td className="tnum">{t.tradeDate}</td>
@@ -220,9 +238,7 @@ export function Transactions() {
                     </td>
                     <td>{platformName.get(t.platformId) ?? `#${t.platformId}`}</td>
                     <td>
-                      <span className={`tag ${t.type === 'BUY' ? 'tag--buy' : 'tag--sell'}`}>
-                        {t.type === 'BUY' ? '买入' : '卖出'}
-                      </span>
+                      <span className={`tag ${meta.className}`}>{meta.label}</span>
                     </td>
                     <td className="tnum">{formatQty(t.quantity)}</td>
                     <td className="tnum">{formatPrice(t.price)}</td>

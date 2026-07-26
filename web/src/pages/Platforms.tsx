@@ -97,6 +97,7 @@ export function Platforms() {
                 <th>持仓成本</th>
                 <th>浮动盈亏</th>
                 <th>已实现盈亏</th>
+                <th>累计分红</th>
                 <th />
               </tr>
             </thead>
@@ -119,6 +120,9 @@ export function Platforms() {
                     </td>
                     <td className={`tnum ${pnlClass(s?.realizedPnl)}`}>
                       {formatMoney(s?.realizedPnl ?? 0, { sign: true })}
+                    </td>
+                    <td className={`tnum ${pnlClass(s?.dividendIncome)}`}>
+                      {formatMoney(s?.dividendIncome ?? 0, { sign: true })}
                     </td>
                     <td>
                       <div className="row-actions">

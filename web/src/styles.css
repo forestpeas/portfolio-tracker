@@ -42,6 +42,7 @@
   --tint-up-border: rgba(246, 70, 93, 0.35);
   --tint-down-border: rgba(46, 189, 133, 0.35);
   --tint-warn-border: rgba(240, 180, 41, 0.3);
+  --tint-accent-border: rgba(76, 141, 255, 0.35);
   /* 错误文字单独一档：--up 在提示条底色上对比度不够 */
   --text-error: #ff8095;
 
@@ -96,6 +97,7 @@
   --tint-up-border: rgba(212, 42, 69, 0.28);
   --tint-down-border: rgba(6, 122, 87, 0.28);
   --tint-warn-border: rgba(161, 98, 7, 0.26);
+  --tint-accent-border: rgba(37, 99, 235, 0.26);
   --text-error: #b3162c;
 
   --subrow-bg: rgba(16, 20, 26, 0.022);
@@ -1105,6 +1107,30 @@ select {
   background: var(--tint-down);
   color: var(--down);
   border: 1px solid var(--tint-down-border);
+}
+
+/* 分红：既不是买也不是卖，用强调色区分，避免被当成方向性交易 */
+.tag--dividend {
+  background: var(--tint-accent);
+  color: var(--accent);
+  border: 1px solid var(--tint-accent-border);
+}
+
+/* 数量输入框 + 右侧「填入」快捷按钮 */
+.input-with-action {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.input-with-action input {
+  flex: 1;
+  min-width: 0;
+}
+
+.input-with-action .btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* 备注列：左对齐、限宽、超出省略，完整内容走 title 提示 */

@@ -160,6 +160,115 @@ test('availableQuantity 按日期截断', () => {
   close(availableQuantity(txs, 'AAPL', 1, '2026-01-01'), 0)
 })
 
+// --- 现金分红 ---
+
+/** 固定 asOf，否则「近 12 个月」会随真实日期漂移，测试会在某天突然变红 */
+const AS_OF = { asOf: '2026-07-26' }
+
+test('分红不改变持股数与成本价，只累加到 dividendIncome', () => {
+  const [lot] = buildLots(
+    [
+      tx({ type: 'BUY', quantity: 100, price: 200, fee: 1, tradeDate: '2026-01-02' }),
+      tx({ type: 'DIVIDEND', quantity: 100, price: 0.25, tradeDate: '2026-03-15' }),
+    ],
+    AS_OF,
+  )
+  close(lot.quantity, 100, '分红不发股')
+  close(lot.costBasis, 20001, '分红不冲减成本')
+  close(lot.avgCost, 200.01, '分红不改变成本价')
+  close(lot.realizedPnl, 0, '分红不能混进已实现价差')
+  close(lot.dividendIncome, 25)
+  close(lot.totalBought, 100)
+  close(lot.totalSold, 0)
+})
+
+test('分红的 fee 是预扣税，税后金额才计入收入', () => {
+  const [lot] = buildLots(
+    [
+      tx({ type: 'BUY', quantity: 100, price: 200 }),
+      // 美股对非美国居民预扣 30%：25 × 30% = 7.5
+      tx({ type: 'DIVIDEND', quantity: 100, price: 0.25, fee: 7.5, tradeDate: '2026-03-15' }),
+    ],
+    AS_OF,
+  )
+  close(lot.dividendIncome, 17.5)
+})
+
+test('分红不影响后续卖出的已实现盈亏', () => {
+  const withoutDiv = buildLots(
+    [
+      tx({ type: 'BUY', quantity: 100, price: 200, fee: 1, tradeDate: '2026-01-02' }),
+      tx({ type: 'SELL', quantity: 40, price: 250, fee: 2, tradeDate: '2026-06-01' }),
+    ],
+    AS_OF,
+  )[0]
+  const withDiv = buildLots(
+    [
+      tx({ type: 'BUY', quantity: 100, price: 200, fee: 1, tradeDate: '2026-01-02' }),
+      tx({ type: 'DIVIDEND', quantity: 100, price: 0.25, fee: 7.5, tradeDate: '2026-03-15' }),
+      tx({ type: 'SELL', quantity: 40, price: 250, fee: 2, tradeDate: '2026-06-01' }),
+    ],
+    AS_OF,
+  )[0]
+
+  close(withDiv.realizedPnl, withoutDiv.realizedPnl, '中间插一笔分红不能改变卖出的已实现盈亏')
+  close(withDiv.avgCost, withoutDiv.avgCost)
+  close(withDiv.costBasis, withoutDiv.costBasis)
+  close(withDiv.quantity, withoutDiv.quantity)
+  close(withDiv.dividendIncome, 17.5)
+})
+
+test('清仓后仍能记录分红，历史分红不被清零', () => {
+  const [lot] = buildLots(
+    [
+      tx({ type: 'BUY', quantity: 100, price: 200, tradeDate: '2026-01-02' }),
+      tx({ type: 'DIVIDEND', quantity: 100, price: 0.25, tradeDate: '2026-03-15' }),
+      tx({ type: 'SELL', quantity: 100, price: 250, tradeDate: '2026-06-01' }),
+    ],
+    AS_OF,
+  )
+  assert.equal(lot.quantity, 0)
+  assert.equal(lot.costBasis, 0)
+  close(lot.realizedPnl, 5000)
+  close(lot.dividendIncome, 25, '清仓不能抹掉已收到的分红')
+})
+
+test('dividendIncomeTtm 只统计近 12 个月', () => {
+  const [lot] = buildLots(
+    [
+      tx({ type: 'BUY', quantity: 100, price: 200, tradeDate: '2024-01-02' }),
+      tx({ type: 'DIVIDEND', quantity: 100, price: 0.2, tradeDate: '2025-03-15' }), // 窗口外
+      tx({ type: 'DIVIDEND', quantity: 100, price: 0.25, tradeDate: '2025-10-15' }), // 窗口内
+      tx({ type: 'DIVIDEND', quantity: 100, price: 0.3, tradeDate: '2026-04-15' }), // 窗口内
+    ],
+    AS_OF, // 窗口为 2025-07-26 ~ 2026-07-26
+  )
+  close(lot.dividendIncome, 75, '累计分红是全部历史')
+  close(lot.dividendIncomeTtm, 55, '只有窗口内的两笔算 TTM')
+})
+
+test('分红对超量校验与可卖股数完全透明', () => {
+  const txs = [
+    tx({ type: 'BUY', quantity: 10, price: 100, tradeDate: '2026-01-02' }),
+    tx({ type: 'DIVIDEND', quantity: 10, price: 0.5, tradeDate: '2026-03-01' }),
+    tx({ type: 'SELL', quantity: 10, price: 120, tradeDate: '2026-06-01' }),
+  ]
+  assert.equal(findOversell(txs), null, '分红既不增加也不减少可卖股数')
+  close(availableQuantity(txs, 'AAPL', 1, '2026-04-01'), 10, '分红不能被算成买入')
+  close(availableQuantity(txs, 'AAPL', 1), 0)
+})
+
+test('只有分红没有买入时不会凭空造出持仓', () => {
+  // 用户漏录买入、先录了分红——不该出现在持仓里，但分红要留着
+  const [lot] = buildLots(
+    [tx({ type: 'DIVIDEND', quantity: 100, price: 0.25, tradeDate: '2026-03-15' })],
+    AS_OF,
+  )
+  assert.equal(lot.quantity, 0)
+  assert.equal(lot.costBasis, 0)
+  close(lot.dividendIncome, 25)
+})
+
 // --- 聚合层 ---
 
 function quote(symbol: string, price: number, prevClose: number): Quote {
@@ -260,4 +369,99 @@ test('无持仓时汇总为零且百分比为 null 而非 NaN', () => {
   assert.equal(result.summary.dayChangePct, null)
   assert.equal(JSON.stringify(result.summary).includes('null'), true)
   assert.equal(result.platforms.length, 1, '没有流水的平台也要出现在分布里')
+})
+
+test('聚合层：总回报 = 浮动 + 已实现 + 分红，分红单独成列', () => {
+  const lots = buildLots(
+    [
+      tx({ symbol: 'AAPL', type: 'BUY', quantity: 100, price: 200, tradeDate: '2026-01-02' }),
+      tx({ symbol: 'AAPL', type: 'DIVIDEND', quantity: 100, price: 0.25, fee: 7.5, tradeDate: '2026-03-15' }),
+    ],
+    AS_OF,
+  )
+  const result = aggregate({
+    lots,
+    quotes: new Map([['AAPL', quote('AAPL', 220, 218)]]),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+  })
+
+  const [h] = result.holdings
+  close(h.quantity, 100, '分红后持股数不变')
+  close(h.avgCost, 200, '分红后成本价不变')
+  close(h.unrealizedPnl, 2000)
+  close(h.dividendIncome, 17.5)
+  close(h.totalReturn, 2017.5)
+  assert.equal(h.realizedPnl, 0, '分红不能算进已实现价差')
+
+  close(result.summary.dividendIncome, 17.5)
+  close(result.summary.realizedPnl, 0)
+  close(result.summary.totalPnl, 2017.5, '总回报要把分红加进来')
+
+  const futu = result.platforms.find((p) => p.platformName === '富途')!
+  close(futu.dividendIncome, 17.5, '平台分布也要带上分红')
+})
+
+test('聚合层：已清仓标的的历史分红仍计入总回报', () => {
+  const lots = buildLots(
+    [
+      tx({ symbol: 'AAPL', type: 'BUY', quantity: 10, price: 200 }),
+      tx({ symbol: 'KO', type: 'BUY', quantity: 100, price: 60, tradeDate: '2026-01-02' }),
+      tx({ symbol: 'KO', type: 'DIVIDEND', quantity: 100, price: 0.48, tradeDate: '2026-03-15' }),
+      tx({ symbol: 'KO', type: 'SELL', quantity: 100, price: 65, tradeDate: '2026-06-01' }),
+    ],
+    AS_OF,
+  )
+  const result = aggregate({
+    lots,
+    quotes: new Map([['AAPL', quote('AAPL', 200, 200)]]),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+  })
+
+  const ko = result.closedHoldings.find((h) => h.symbol === 'KO')!
+  close(ko.dividendIncome, 48, '清仓标的的分红不能消失')
+  assert.equal(ko.dividendYield, null, '清仓后市值为 0，股息率无意义')
+  close(result.summary.dividendIncome, 48)
+  close(result.summary.totalPnl, 548, '500 已实现 + 48 分红')
+})
+
+test('聚合层：股息率按近 12 个月分红 / 当前市值', () => {
+  const lots = buildLots(
+    [
+      tx({ symbol: 'KO', type: 'BUY', quantity: 100, price: 60, tradeDate: '2024-01-02' }),
+      tx({ symbol: 'KO', type: 'DIVIDEND', quantity: 100, price: 1, tradeDate: '2025-01-15' }), // 窗口外
+      tx({ symbol: 'KO', type: 'DIVIDEND', quantity: 100, price: 2, tradeDate: '2026-01-15' }), // 窗口内
+    ],
+    AS_OF,
+  )
+  const result = aggregate({
+    lots,
+    quotes: new Map([['KO', quote('KO', 80, 80)]]),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+  })
+  const [ko] = result.holdings
+  close(ko.dividendIncome, 300, '累计分红是全部历史')
+  close(ko.dividendYield!, 200 / 8000, '股息率只看近 12 个月的 200 / 市值 8000')
+})
+
+test('聚合层：缺行情时总回报为 null，不拿分红假装完整', () => {
+  const lots = buildLots(
+    [
+      tx({ symbol: 'NOPE', type: 'BUY', quantity: 10, price: 50 }),
+      tx({ symbol: 'NOPE', type: 'DIVIDEND', quantity: 10, price: 1, tradeDate: '2026-03-15' }),
+    ],
+    AS_OF,
+  )
+  const result = aggregate({
+    lots,
+    quotes: new Map(),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+  })
+  const [h] = result.holdings
+  assert.equal(h.totalReturn, null, '浮动盈亏未知时总回报也未知')
+  assert.equal(h.dividendYield, null)
+  close(h.dividendIncome, 10, '分红本身是确定的，照常展示')
 })

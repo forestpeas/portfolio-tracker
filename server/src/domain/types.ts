@@ -1,4 +1,4 @@
-export type TransactionType = 'BUY' | 'SELL'
+export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND'
 
 export interface Platform {
   id: number
@@ -21,9 +21,13 @@ export interface Transaction {
   platformId: number
   symbol: string
   type: TransactionType
+  /** 交易日期；DIVIDEND 时为除权日 */
   tradeDate: string // YYYY-MM-DD
+  /** 股数；DIVIDEND 时为除权日持股数 */
   quantity: number
+  /** 每股成交价；DIVIDEND 时为每股股息（含税） */
   price: number
+  /** 本笔费用合计；DIVIDEND 时为预扣税 */
   fee: number
   note: string | null
   createdAt: string
@@ -41,6 +45,13 @@ export interface Lot {
   costBasis: number
   /** 累计已实现盈亏（已扣除买卖两端费用） */
   realizedPnl: number
+  /**
+   * 累计现金分红（税后到手）。与买卖价差性质不同，单独一项，
+   * 不计入 realizedPnl，也不冲减 costBasis。
+   */
+  dividendIncome: number
+  /** 近 12 个月的分红，用于估算股息率 */
+  dividendIncomeTtm: number
   /** 累计买入股数 / 卖出股数，用于展示 */
   totalBought: number
   totalSold: number
@@ -73,6 +84,7 @@ export interface PlatformHolding {
   marketValue: number | null
   unrealizedPnl: number | null
   realizedPnl: number
+  dividendIncome: number
 }
 
 /** 跨平台合并后的标的持仓 */
@@ -90,6 +102,12 @@ export interface Holding {
   dayChange: number | null
   dayChangePct: number | null
   realizedPnl: number
+  /** 累计税后分红 */
+  dividendIncome: number
+  /** 近 12 个月分红 / 当前市值，缺市值或无分红时为 null */
+  dividendYield: number | null
+  /** 浮动 + 已实现 + 分红 */
+  totalReturn: number | null
   /** 市值占总市值比例，0~1 */
   weight: number | null
   isManualPrice: boolean
@@ -106,7 +124,9 @@ export interface PortfolioSummary {
   dayChange: number
   dayChangePct: number | null
   realizedPnl: number
-  /** 浮动 + 已实现 */
+  /** 累计税后分红，含已清仓标的 */
+  dividendIncome: number
+  /** 浮动 + 已实现 + 分红 */
   totalPnl: number
   holdingCount: number
   /** 存在缺价标的时为 true，前端提示总额不完整 */
@@ -120,6 +140,7 @@ export interface PlatformBreakdown {
   costBasis: number
   unrealizedPnl: number
   realizedPnl: number
+  dividendIncome: number
   weight: number | null
   holdingCount: number
 }

@@ -31,6 +31,7 @@ function toPlatformHolding(
     marketValue,
     unrealizedPnl: marketValue === null ? null : roundMoney(marketValue - lot.costBasis),
     realizedPnl: lot.realizedPnl,
+    dividendIncome: lot.dividendIncome,
   }
 }
 
@@ -61,6 +62,8 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     const quantity = symbolLots.reduce((s, l) => s + l.quantity, 0)
     const costBasis = roundMoney(symbolLots.reduce((s, l) => s + l.costBasis, 0))
     const realizedPnl = roundMoney(symbolLots.reduce((s, l) => s + l.realizedPnl, 0))
+    const dividendIncome = roundMoney(symbolLots.reduce((s, l) => s + l.dividendIncome, 0))
+    const dividendTtm = roundMoney(symbolLots.reduce((s, l) => s + l.dividendIncomeTtm, 0))
     const isOpen = quantity > QTY_EPSILON
 
     const marketValue = isOpen && price !== null ? roundMoney(quantity * price) : isOpen ? null : 0
@@ -84,12 +87,19 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
       dayChangePct:
         price !== null && prevClose !== null ? safeDiv(price - prevClose, prevClose) : null,
       realizedPnl,
+      dividendIncome,
+      // 股息率只对「还持有且有市值」的标的有意义：清仓后市值为 0，比值会爆炸
+      dividendYield:
+        isOpen && marketValue !== null && dividendTtm !== 0 ? safeDiv(dividendTtm, marketValue) : null,
+      // 缺行情时浮动盈亏未知，总回报也只能是 null，不能拿分红假装完整
+      totalReturn:
+        unrealizedPnl === null ? null : roundMoney(unrealizedPnl + realizedPnl + dividendIncome),
       weight: null, // 需要总市值，下面统一回填
       isManualPrice: quote?.isManual ?? false,
       quoteStale: quote?.stale ?? false,
       quoteFetchedAt: quote?.fetchedAt ?? null,
       platforms: symbolLots
-        .filter((l) => l.quantity > QTY_EPSILON || l.realizedPnl !== 0)
+        .filter((l) => l.quantity > QTY_EPSILON || l.realizedPnl !== 0 || l.dividendIncome !== 0)
         .map((l) => toPlatformHolding(l, platformNames, price))
         .sort((a, b) => (b.marketValue ?? 0) - (a.marketValue ?? 0)),
     }
@@ -103,14 +113,18 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     h.weight = h.marketValue === null ? null : safeDiv(h.marketValue, totalMarketValue)
   }
   open.sort((a, b) => (b.marketValue ?? 0) - (a.marketValue ?? 0))
-  closed.sort((a, b) => b.realizedPnl - a.realizedPnl)
+  // 清仓标的按「这只票总共赚了多少」排，分红也是收益的一部分
+  closed.sort((a, b) => b.realizedPnl + b.dividendIncome - (a.realizedPnl + a.dividendIncome))
 
   const totalCostBasis = roundMoney(open.reduce((s, h) => s + h.costBasis, 0))
   const totalUnrealized = roundMoney(totalMarketValue - totalCostBasis)
   const totalDayChange = roundMoney(open.reduce((s, h) => s + (h.dayChange ?? 0), 0))
-  // 已实现盈亏要含清仓标的，否则卖光的票收益会凭空消失
+  // 已实现盈亏与分红都要含清仓标的，否则卖光的票收益会凭空消失
   const totalRealized = roundMoney(
     [...open, ...closed].reduce((s, h) => s + h.realizedPnl, 0),
+  )
+  const totalDividend = roundMoney(
+    [...open, ...closed].reduce((s, h) => s + h.dividendIncome, 0),
   )
   const prevMarketValue = roundMoney(totalMarketValue - totalDayChange)
 
@@ -122,7 +136,8 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     dayChange: totalDayChange,
     dayChangePct: safeDiv(totalDayChange, prevMarketValue),
     realizedPnl: totalRealized,
-    totalPnl: roundMoney(totalUnrealized + totalRealized),
+    dividendIncome: totalDividend,
+    totalPnl: roundMoney(totalUnrealized + totalRealized + totalDividend),
     holdingCount: open.length,
     hasMissingPrice: open.some((h) => h.price === null),
   }
@@ -155,6 +170,7 @@ function buildPlatformBreakdown(
           costBasis: 0,
           unrealizedPnl: 0,
           realizedPnl: 0,
+          dividendIncome: 0,
           weight: null,
           holdingCount: 0,
         }
@@ -164,6 +180,7 @@ function buildPlatformBreakdown(
       entry.costBasis += p.costBasis
       entry.unrealizedPnl += p.unrealizedPnl ?? 0
       entry.realizedPnl += p.realizedPnl
+      entry.dividendIncome += p.dividendIncome
       if (p.quantity > QTY_EPSILON) entry.holdingCount += 1
     }
   }
@@ -178,6 +195,7 @@ function buildPlatformBreakdown(
         costBasis: 0,
         unrealizedPnl: 0,
         realizedPnl: 0,
+        dividendIncome: 0,
         weight: 0,
         holdingCount: 0,
       })
@@ -191,6 +209,7 @@ function buildPlatformBreakdown(
       costBasis: roundMoney(e.costBasis),
       unrealizedPnl: roundMoney(e.unrealizedPnl),
       realizedPnl: roundMoney(e.realizedPnl),
+      dividendIncome: roundMoney(e.dividendIncome),
       weight: safeDiv(e.marketValue, totalMarketValue) ?? 0,
     }))
     .sort((a, b) => b.marketValue - a.marketValue)

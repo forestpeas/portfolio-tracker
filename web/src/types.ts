@@ -1,5 +1,5 @@
 // 与后端 server/src/domain/types.ts 对应的前端类型
-export type TransactionType = 'BUY' | 'SELL'
+export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND'
 
 export interface Platform {
   id: number
@@ -14,9 +14,13 @@ export interface Transaction {
   platformId: number
   symbol: string
   type: TransactionType
+  /** DIVIDEND 时为除权日 */
   tradeDate: string
+  /** DIVIDEND 时为除权日持股数 */
   quantity: number
+  /** DIVIDEND 时为每股股息（含税） */
   price: number
+  /** DIVIDEND 时为预扣税 */
   fee: number
   note: string | null
   createdAt: string
@@ -32,6 +36,7 @@ export interface PlatformHolding {
   marketValue: number | null
   unrealizedPnl: number | null
   realizedPnl: number
+  dividendIncome: number
 }
 
 export interface Holding {
@@ -48,6 +53,9 @@ export interface Holding {
   dayChange: number | null
   dayChangePct: number | null
   realizedPnl: number
+  dividendIncome: number
+  dividendYield: number | null
+  totalReturn: number | null
   weight: number | null
   isManualPrice: boolean
   quoteStale: boolean
@@ -63,6 +71,7 @@ export interface PortfolioSummary {
   dayChange: number
   dayChangePct: number | null
   realizedPnl: number
+  dividendIncome: number
   totalPnl: number
   holdingCount: number
   hasMissingPrice: boolean
@@ -75,6 +84,7 @@ export interface PlatformBreakdown {
   costBasis: number
   unrealizedPnl: number
   realizedPnl: number
+  dividendIncome: number
   weight: number | null
   holdingCount: number
 }

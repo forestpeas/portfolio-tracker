@@ -143,10 +143,17 @@ export function Dashboard() {
           pending={pending}
         />
         <Stat
-          label="总盈亏"
+          label="累计分红"
+          value={formatMoney(summary?.dividendIncome, { sign: true })}
+          tone={summary?.dividendIncome}
+          sub="税后到手，含已清仓标的"
+          pending={pending}
+        />
+        <Stat
+          label="总回报"
           value={formatMoney(summary?.totalPnl, { sign: true })}
           tone={summary?.totalPnl}
-          sub="浮动 + 已实现"
+          sub="浮动 + 已实现 + 分红"
           pending={pending}
         />
       </div>
@@ -174,6 +181,7 @@ export function Dashboard() {
                     <th>现价</th>
                     <th>市值</th>
                     <th>浮动盈亏</th>
+                    <th>累计分红</th>
                     <th>今日</th>
                     <th>占比</th>
                   </tr>
@@ -397,6 +405,21 @@ function HoldingRows({
             </>
           )}
         </td>
+        {/* 分红为 0 的标的显示「—」而不是 $0.00，避免一整列零把有分红的行淹没 */}
+        <td className={`tnum ${h.dividendIncome !== 0 ? pnlClass(h.dividendIncome) : ''}`}>
+          {h.dividendIncome === 0 ? (
+            '—'
+          ) : (
+            <>
+              {formatMoney(h.dividendIncome, { sign: true })}
+              {h.dividendYield !== null && (
+                <div className="cell-sub" title="近 12 个月分红 / 当前市值">
+                  股息率 {formatPct(h.dividendYield)}
+                </div>
+              )}
+            </>
+          )}
+        </td>
         <td className={`tnum ${pnlClass(h.dayChange)}`}>
           {isClosed ? '—' : formatMoney(h.dayChange, { sign: true })}
           {!isClosed && h.dayChangePct !== null && (
@@ -433,6 +456,9 @@ function HoldingRows({
             <td className="tnum">{p.quantity > 0 ? formatMoney(p.marketValue) : '—'}</td>
             <td className={`tnum ${pnlClass(p.unrealizedPnl)}`}>
               {p.quantity > 0 ? formatMoney(p.unrealizedPnl, { sign: true }) : '—'}
+            </td>
+            <td className={`tnum ${p.dividendIncome !== 0 ? pnlClass(p.dividendIncome) : ''}`}>
+              {p.dividendIncome !== 0 ? formatMoney(p.dividendIncome, { sign: true }) : '—'}
             </td>
             <td className={`tnum ${pnlClass(p.realizedPnl)}`} colSpan={2}>
               {p.realizedPnl !== 0 ? `已实现 ${formatMoney(p.realizedPnl, { sign: true })}` : ''}
