@@ -1,8 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
+import { useConfirm } from '../components/ConfirmDialog'
+import { EmptyState } from '../components/EmptyState'
 import { ErrorAlert } from '../components/ErrorAlert'
 import { TransactionForm } from '../components/TransactionForm'
+import { IconAlertTriangle, IconPencil, IconPlus, IconTrash } from '../components/icons'
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
 import type { Transaction, TransactionType } from '../types'
 import { formatMoney, formatPrice, formatQty } from '../utils/format'
@@ -21,6 +24,9 @@ export function Transactions() {
   const [filter, setFilter] = useState<Filter>(EMPTY_FILTER)
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<Transaction | null>(null)
+  const { confirm, dialog } = useConfirm()
+  const uid = useId()
+  const fid = (name: string) => `${uid}-${name}`
 
   const { data, loading, error, reload, setError } = useAsyncData(async () => {
     const [platforms, txs] = await Promise.all([
@@ -42,15 +48,29 @@ export function Transactions() {
     return m
   }, [data?.platforms])
 
-  const remove = async (t: Transaction) => {
-    if (!confirm(`确定删除 ${t.tradeDate} 的这笔 ${t.symbol} ${t.type === 'BUY' ? '买入' : '卖出'}？`))
-      return
-    try {
-      await api.deleteTransaction(t.id)
-      reload()
-    } catch (e) {
-      setError(errorMessage(e))
-    }
+  const remove = (t: Transaction) => {
+    const dir = t.type === 'BUY' ? '买入' : '卖出'
+    confirm({
+      title: '删除交易',
+      danger: true,
+      confirmLabel: '删除',
+      message: (
+        <>
+          确定删除 <strong>{t.tradeDate}</strong> 这笔 <strong>{t.symbol}</strong> {dir}
+          （{formatQty(t.quantity)} 股 @ {formatPrice(t.price)}）？
+          <br />
+          删除后所有持仓和盈亏数字会重新计算。
+        </>
+      ),
+      onConfirm: async () => {
+        try {
+          await api.deleteTransaction(t.id)
+          reload()
+        } catch (e) {
+          setError(errorMessage(e))
+        }
+      },
+    })
   }
 
   const openNew = () => {
@@ -68,12 +88,10 @@ export function Transactions() {
   const noPlatform = data !== null && data.platforms.length === 0
 
   return (
-    <main className="page">
+    <main className="page" id="main">
       <div className="page__header">
         <h1 className="page__title">交易流水</h1>
-        <span className="page__subtitle">
-          {data ? `共 ${data.txs.total} 笔` : ''}
-        </span>
+        {data && <span className="page__subtitle">共 {data.txs.total} 笔</span>}
         <div className="topbar__spacer" />
         <button
           className="btn btn--primary"
@@ -81,6 +99,7 @@ export function Transactions() {
           disabled={noPlatform}
           title={noPlatform ? '请先在「平台管理」创建平台' : ''}
         >
+          <IconPlus size={14} />
           新增交易
         </button>
       </div>
@@ -89,26 +108,35 @@ export function Transactions() {
 
       {noPlatform && (
         <div className="alert alert--warn">
-          每笔交易都要归属到一个券商平台，所以得先去
-          <Link to="/platforms" className="alert__link">
-            平台管理
-          </Link>
-          添加你用的券商，回来才能录入交易。
+          <IconAlertTriangle size={15} className="alert__icon" />
+          <div className="alert__text">
+            每笔交易都要归属到一个券商平台，所以得先去
+            <Link to="/platforms" className="alert__link">
+              平台管理
+            </Link>
+            添加你用的券商，回来才能录入交易。
+          </div>
         </div>
       )}
 
       <div className="toolbar">
         <div className="field">
-          <label className="field__label">代码</label>
+          <label className="field__label" htmlFor={fid('f-symbol')}>
+            代码
+          </label>
           <input
+            id={fid('f-symbol')}
             value={filter.symbol}
             placeholder="全部"
             onChange={(e) => setFilter({ ...filter, symbol: e.target.value.toUpperCase() })}
           />
         </div>
         <div className="field">
-          <label className="field__label">平台</label>
+          <label className="field__label" htmlFor={fid('f-platform')}>
+            平台
+          </label>
           <select
+            id={fid('f-platform')}
             value={filter.platformId}
             onChange={(e) => setFilter({ ...filter, platformId: e.target.value })}
           >
@@ -121,24 +149,36 @@ export function Transactions() {
           </select>
         </div>
         <div className="field">
-          <label className="field__label">方向</label>
-          <select value={filter.type} onChange={(e) => setFilter({ ...filter, type: e.target.value })}>
+          <label className="field__label" htmlFor={fid('f-type')}>
+            方向
+          </label>
+          <select
+            id={fid('f-type')}
+            value={filter.type}
+            onChange={(e) => setFilter({ ...filter, type: e.target.value })}
+          >
             <option value="">全部</option>
             <option value="BUY">买入</option>
             <option value="SELL">卖出</option>
           </select>
         </div>
         <div className="field">
-          <label className="field__label">起始日期</label>
+          <label className="field__label" htmlFor={fid('f-from')}>
+            起始日期
+          </label>
           <input
+            id={fid('f-from')}
             type="date"
             value={filter.from}
             onChange={(e) => setFilter({ ...filter, from: e.target.value })}
           />
         </div>
         <div className="field">
-          <label className="field__label">截止日期</label>
+          <label className="field__label" htmlFor={fid('f-to')}>
+            截止日期
+          </label>
           <input
+            id={fid('f-to')}
             type="date"
             value={filter.to}
             onChange={(e) => setFilter({ ...filter, to: e.target.value })}
@@ -152,76 +192,80 @@ export function Transactions() {
       </div>
 
       <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>日期</th>
-              <th>代码</th>
-              <th>平台</th>
-              <th>方向</th>
-              <th>数量</th>
-              <th>成交价</th>
-              <th>费用</th>
-              <th>金额</th>
-              <th>备注</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {data?.txs.items.map((t) => {
-              const gross = t.quantity * t.price
-              const net = t.type === 'BUY' ? gross + t.fee : gross - t.fee
-              return (
-                <tr key={t.id}>
-                  <td className="tnum">{t.tradeDate}</td>
-                  <td>
-                    <span className="symbol-cell__ticker">{t.symbol}</span>
-                  </td>
-                  <td>{platformName.get(t.platformId) ?? `#${t.platformId}`}</td>
-                  <td>
-                    <span className={`tag ${t.type === 'BUY' ? 'tag--buy' : 'tag--sell'}`}>
-                      {t.type === 'BUY' ? '买入' : '卖出'}
-                    </span>
-                  </td>
-                  <td className="tnum">{formatQty(t.quantity)}</td>
-                  <td className="tnum">{formatPrice(t.price)}</td>
-                  <td className="tnum">{t.fee ? formatMoney(t.fee) : '—'}</td>
-                  <td className="tnum">{formatMoney(net)}</td>
-                  <td
-                    style={{
-                      textAlign: 'left',
-                      color: 'var(--text-faint)',
-                      maxWidth: 160,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {t.note ?? ''}
-                  </td>
-                  <td>
-                    <div className="row-actions">
-                      <button className="btn btn--ghost btn--sm" onClick={() => openEdit(t)}>
-                        编辑
-                      </button>
-                      <button className="btn btn--danger btn--sm" onClick={() => remove(t)}>
-                        删除
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-        {loading && <div className="empty">加载中…</div>}
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>代码</th>
+                <th>平台</th>
+                <th>方向</th>
+                <th>数量</th>
+                <th>成交价</th>
+                <th>费用</th>
+                <th>金额</th>
+                <th>备注</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {data?.txs.items.map((t) => {
+                const gross = t.quantity * t.price
+                const net = t.type === 'BUY' ? gross + t.fee : gross - t.fee
+                return (
+                  <tr key={t.id}>
+                    <td className="tnum">{t.tradeDate}</td>
+                    <td>
+                      <span className="symbol-cell__ticker">{t.symbol}</span>
+                    </td>
+                    <td>{platformName.get(t.platformId) ?? `#${t.platformId}`}</td>
+                    <td>
+                      <span className={`tag ${t.type === 'BUY' ? 'tag--buy' : 'tag--sell'}`}>
+                        {t.type === 'BUY' ? '买入' : '卖出'}
+                      </span>
+                    </td>
+                    <td className="tnum">{formatQty(t.quantity)}</td>
+                    <td className="tnum">{formatPrice(t.price)}</td>
+                    <td className="tnum">{t.fee ? formatMoney(t.fee) : '—'}</td>
+                    <td className="tnum">{formatMoney(net)}</td>
+                    <td className="tx-note" title={t.note ?? ''}>
+                      {t.note ?? ''}
+                    </td>
+                    <td>
+                      <div className="row-actions">
+                        <button
+                          className="btn btn--ghost btn--icon"
+                          onClick={() => openEdit(t)}
+                          title="编辑"
+                          aria-label={`编辑 ${t.tradeDate} 的 ${t.symbol}`}
+                        >
+                          <IconPencil size={14} />
+                        </button>
+                        <button
+                          className="btn btn--danger btn--icon"
+                          onClick={() => remove(t)}
+                          title="删除"
+                          aria-label={`删除 ${t.tradeDate} 的 ${t.symbol}`}
+                        >
+                          <IconTrash size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+        {loading && <EmptyState icon={false}>加载中…</EmptyState>}
         {!loading && data?.txs.items.length === 0 && (
-          <div className="empty">
+          <EmptyState>
             {hasFilter
               ? '没有符合条件的交易记录'
               : noPlatform
                 ? '还没有交易记录'
                 : '还没有交易记录，点右上角「新增交易」开始录入'}
-          </div>
+          </EmptyState>
         )}
       </div>
 
@@ -236,6 +280,8 @@ export function Transactions() {
           }}
         />
       )}
+
+      {dialog}
     </main>
   )
 }

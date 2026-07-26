@@ -1,4 +1,6 @@
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
+import { useTheme } from './hooks/useTheme'
+import { IconMoon, IconSun, IconTrendingUp } from './components/icons'
 import { Dashboard } from './pages/Dashboard'
 import { Transactions } from './pages/Transactions'
 import { Platforms } from './pages/Platforms'
@@ -10,10 +12,21 @@ const NAV = [
 ]
 
 export function App() {
+  const { theme, toggle } = useTheme()
+  const themeLabel = theme === 'dark' ? '切换到白天主题' : '切换到夜间主题'
+
   return (
     <div className="app">
+      <a className="skip-link" href="#main">
+        跳到主要内容
+      </a>
       <header className="topbar">
-        <span className="topbar__brand">持仓管理</span>
+        <span className="topbar__brand">
+          <span className="topbar__logo">
+            <IconTrendingUp size={15} strokeWidth={2} />
+          </span>
+          <span className="topbar__name">持仓管理</span>
+        </span>
         <nav className="topbar__nav">
           {NAV.map((item) => (
             <NavLink
@@ -27,6 +40,15 @@ export function App() {
             </NavLink>
           ))}
         </nav>
+        <div className="topbar__spacer" />
+        <button
+          className="btn btn--ghost theme-toggle"
+          onClick={toggle}
+          title={themeLabel}
+          aria-label={themeLabel}
+        >
+          {theme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />}
+        </button>
       </header>
 
       <Routes>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { api, type TransactionInput } from '../api/client'
 import { Modal } from '../components/Modal'
 import { SymbolInput } from '../components/SymbolInput'
@@ -57,6 +57,9 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
   const [available, setAvailable] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  // 表单可能同时存在多个实例（新增/编辑），id 必须唯一，否则 label 会关联错输入框
+  const uid = useId()
+  const fid = (name: string) => `${uid}-${name}`
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }))
@@ -147,8 +150,11 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
 
       <div className="form-grid">
         <div className="field">
-          <label className="field__label">交易日期</label>
+          <label className="field__label" htmlFor={fid('date')}>
+            交易日期
+          </label>
           <input
+            id={fid('date')}
             type="date"
             value={form.tradeDate}
             onChange={(e) => set('tradeDate', e.target.value)}
@@ -157,8 +163,14 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
         </div>
 
         <div className="field">
-          <label className="field__label">平台</label>
-          <select value={form.platformId} onChange={(e) => set('platformId', e.target.value)}>
+          <label className="field__label" htmlFor={fid('platform')}>
+            平台
+          </label>
+          <select
+            id={fid('platform')}
+            value={form.platformId}
+            onChange={(e) => set('platformId', e.target.value)}
+          >
             {platforms.length === 0 && <option value="">请先创建平台</option>}
             {platforms.map((p) => (
               <option key={p.id} value={p.id}>
@@ -170,8 +182,11 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
         </div>
 
         <div className="field">
-          <label className="field__label">股票代码</label>
+          <label className="field__label" htmlFor={fid('symbol')}>
+            股票代码
+          </label>
           <SymbolInput
+            id={fid('symbol')}
             value={form.symbol}
             autoFocus={!editing}
             onChange={(v) => {
@@ -184,8 +199,11 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
         </div>
 
         <div className="field">
-          <label className="field__label">方向</label>
+          <label className="field__label" htmlFor={fid('type')}>
+            方向
+          </label>
           <select
+            id={fid('type')}
             value={form.type}
             onChange={(e) => set('type', e.target.value as TransactionType)}
           >
@@ -196,24 +214,35 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
         </div>
 
         <div className="field">
-          <label className="field__label">数量（股）</label>
+          <label className="field__label" htmlFor={fid('qty')}>
+            数量（股）
+          </label>
           <input
+            id={fid('qty')}
             type="number"
+            inputMode="decimal"
             step="any"
             min="0"
             value={form.quantity}
             placeholder="支持碎股，如 1.5"
             onChange={(e) => set('quantity', e.target.value)}
           />
-          <span className={`field__hint${oversell ? ' field__hint--warn' : ''}`}>
+          <span
+            className={`field__hint${oversell ? ' field__hint--warn' : ''}`}
+            role={oversell ? 'alert' : undefined}
+          >
             {available !== null ? `当前可卖 ${formatQty(available)} 股` : ''}
           </span>
         </div>
 
         <div className="field">
-          <label className="field__label">成交价（每股）</label>
+          <label className="field__label" htmlFor={fid('price')}>
+            成交价（每股）
+          </label>
           <input
+            id={fid('price')}
             type="number"
+            inputMode="decimal"
             step="any"
             min="0"
             value={form.price}
@@ -224,27 +253,40 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
         </div>
 
         <div className="field">
-          <label className="field__label">费用（佣金等，可选）</label>
+          <label className="field__label" htmlFor={fid('fee')}>
+            费用（佣金等，可选）
+          </label>
           <input
+            id={fid('fee')}
             type="number"
+            inputMode="decimal"
             step="any"
             min="0"
             value={form.fee}
             placeholder="0"
             onChange={(e) => set('fee', e.target.value)}
           />
-          <span className="field__hint">
-            {amountValid
-              ? form.type === 'BUY'
-                ? `本次支出 ${formatMoney(net)}`
-                : `本次到手 ${formatMoney(net)}`
-              : ''}
+          <span className="field__hint field__hint--amount">
+            {amountValid ? (
+              <>
+                {form.type === 'BUY' ? '本次支出 ' : '本次到手 '}
+                <strong>{formatMoney(net)}</strong>
+              </>
+            ) : (
+              ''
+            )}
           </span>
         </div>
 
         <div className="field">
-          <label className="field__label">备注（可选）</label>
-          <input value={form.note} onChange={(e) => set('note', e.target.value)} />
+          <label className="field__label" htmlFor={fid('note')}>
+            备注（可选）
+          </label>
+          <input
+            id={fid('note')}
+            value={form.note}
+            onChange={(e) => set('note', e.target.value)}
+          />
           <span className="field__hint" />
         </div>
       </div>

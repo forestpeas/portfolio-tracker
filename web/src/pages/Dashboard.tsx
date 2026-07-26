@@ -1,6 +1,15 @@
 import { useState } from 'react'
 import { api } from '../api/client'
+import { EmptyState } from '../components/EmptyState'
 import { ErrorAlert } from '../components/ErrorAlert'
+import {
+  IconAlertTriangle,
+  IconCheck,
+  IconChevronRight,
+  IconRefresh,
+  IconRotateCcw,
+  IconX,
+} from '../components/icons'
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
 import type { Holding } from '../types'
 import {
@@ -67,79 +76,85 @@ export function Dashboard() {
 
   const summary = data?.summary
   const holdings = showClosed ? [...(data?.holdings ?? []), ...(data?.closedHoldings ?? [])] : data?.holdings ?? []
+  // 首屏还没有数据时，指标区显示骨架而不是「—」，少一次数字跳动
+  const pending = loading && !data
 
   return (
-    <main className="page">
+    <main className="page" id="main">
       <div className="page__header">
         <h1 className="page__title">总览</h1>
-        <span className="page__subtitle">
-          行情更新于 {formatTime(data?.quotesUpdatedAt)}
-        </span>
+        <span className="page__subtitle">行情更新于 {formatTime(data?.quotesUpdatedAt)}</span>
         <div className="topbar__spacer" />
         <button className="btn" onClick={refresh} disabled={refreshing}>
+          <IconRefresh size={14} className={refreshing ? 'spin' : undefined} />
           {refreshing ? '刷新中…' : '刷新行情'}
         </button>
       </div>
+
+      {/* 刷新是异步的，视觉上靠数字变化提示，读屏用户需要一条明确播报 */}
+      <span className="sr-only" role="status">
+        {refreshing ? '正在刷新行情' : data ? `行情已更新，共 ${summary?.holdingCount ?? 0} 只标的` : ''}
+      </span>
 
       <ErrorAlert message={error} onDismiss={() => setError(null)} />
 
       {summary?.hasMissingPrice && (
         <div className="alert alert--warn">
-          部分标的暂时取不到行情，下方总额未包含它们。可以点击该行的现价手动填入。
+          <IconAlertTriangle size={15} className="alert__icon" />
+          <div className="alert__text">
+            部分标的暂时取不到行情，下方总额未包含它们。可以点击该行的现价手动填入。
+          </div>
         </div>
       )}
 
       <div className="stat-grid">
-        <div className="stat">
-          <div className="stat__label">总市值</div>
-          <div className="stat__value tnum">{formatMoney(summary?.marketValue)}</div>
-          <div className="stat__sub">
-            持有 {summary?.holdingCount ?? 0} 只标的
-          </div>
-        </div>
-        <div className="stat">
-          <div className="stat__label">总成本</div>
-          <div className="stat__value tnum">{formatMoney(summary?.costBasis)}</div>
-          <div className="stat__sub">当前持仓的买入成本</div>
-        </div>
-        <div className="stat">
-          <div className="stat__label">浮动盈亏</div>
-          <div className={`stat__value tnum ${pnlClass(summary?.unrealizedPnl)}`}>
-            {formatMoney(summary?.unrealizedPnl, { sign: true })}
-          </div>
-          <div className={`stat__sub ${pnlClass(summary?.unrealizedPnl)}`}>
-            {formatPct(summary?.unrealizedPnlPct, { sign: true })}
-          </div>
-        </div>
-        <div className="stat">
-          <div className="stat__label">今日盈亏</div>
-          <div className={`stat__value tnum ${pnlClass(summary?.dayChange)}`}>
-            {formatMoney(summary?.dayChange, { sign: true })}
-          </div>
-          <div className={`stat__sub ${pnlClass(summary?.dayChange)}`}>
-            {formatPct(summary?.dayChangePct, { sign: true })}
-          </div>
-        </div>
-        <div className="stat">
-          <div className="stat__label">已实现盈亏</div>
-          <div className={`stat__value tnum ${pnlClass(summary?.realizedPnl)}`}>
-            {formatMoney(summary?.realizedPnl, { sign: true })}
-          </div>
-          <div className="stat__sub">卖出结算，含已清仓标的</div>
-        </div>
-        <div className="stat">
-          <div className="stat__label">总盈亏</div>
-          <div className={`stat__value tnum ${pnlClass(summary?.totalPnl)}`}>
-            {formatMoney(summary?.totalPnl, { sign: true })}
-          </div>
-          <div className="stat__sub">浮动 + 已实现</div>
-        </div>
+        <Stat
+          label="总市值"
+          value={formatMoney(summary?.marketValue)}
+          sub={`持有 ${summary?.holdingCount ?? 0} 只标的`}
+          accent="accent"
+          pending={pending}
+        />
+        <Stat
+          label="总成本"
+          value={formatMoney(summary?.costBasis)}
+          sub="当前持仓的买入成本"
+          pending={pending}
+        />
+        <Stat
+          label="浮动盈亏"
+          value={formatMoney(summary?.unrealizedPnl, { sign: true })}
+          tone={summary?.unrealizedPnl}
+          delta={formatPct(summary?.unrealizedPnlPct, { sign: true })}
+          pending={pending}
+        />
+        <Stat
+          label="今日盈亏"
+          value={formatMoney(summary?.dayChange, { sign: true })}
+          tone={summary?.dayChange}
+          delta={formatPct(summary?.dayChangePct, { sign: true })}
+          pending={pending}
+        />
+        <Stat
+          label="已实现盈亏"
+          value={formatMoney(summary?.realizedPnl, { sign: true })}
+          tone={summary?.realizedPnl}
+          sub="卖出结算，含已清仓标的"
+          pending={pending}
+        />
+        <Stat
+          label="总盈亏"
+          value={formatMoney(summary?.totalPnl, { sign: true })}
+          tone={summary?.totalPnl}
+          sub="浮动 + 已实现"
+          pending={pending}
+        />
       </div>
 
       <div className="dashboard-grid">
         <div>
-          <div className="page__header" style={{ marginBottom: 10 }}>
-            <h2 className="card__title" style={{ margin: 0 }}>持仓明细</h2>
+          <div className="section-head">
+            <h2 className="section-head__title">持仓明细</h2>
             <div className="topbar__spacer" />
             {(data?.closedHoldings.length ?? 0) > 0 && (
               <button className="btn btn--ghost btn--sm" onClick={() => setShowClosed((v) => !v)}>
@@ -149,43 +164,47 @@ export function Dashboard() {
           </div>
 
           <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>标的</th>
-                  <th>数量</th>
-                  <th>成本价</th>
-                  <th>现价</th>
-                  <th>市值</th>
-                  <th>浮动盈亏</th>
-                  <th>今日</th>
-                  <th>占比</th>
-                </tr>
-              </thead>
-              <tbody>
-                {holdings.map((h) => (
-                  <HoldingRows
-                    key={h.symbol}
-                    holding={h}
-                    expanded={expanded.has(h.symbol)}
-                    onToggle={() => toggle(h.symbol)}
-                    editingPrice={editingPrice?.symbol === h.symbol ? editingPrice.value : null}
-                    onStartEditPrice={() =>
-                      setEditingPrice({ symbol: h.symbol, value: h.price?.toString() ?? '' })
-                    }
-                    onChangePrice={(v) => setEditingPrice({ symbol: h.symbol, value: v })}
-                    onSavePrice={saveManualPrice}
-                    onCancelPrice={() => setEditingPrice(null)}
-                    onClearManual={() => clearManualPrice(h.symbol)}
-                  />
-                ))}
-              </tbody>
-            </table>
-            {loading && <div className="empty">加载中…</div>}
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>标的</th>
+                    <th>数量</th>
+                    <th>成本价</th>
+                    <th>现价</th>
+                    <th>市值</th>
+                    <th>浮动盈亏</th>
+                    <th>今日</th>
+                    <th>占比</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {holdings.map((h) => (
+                    <HoldingRows
+                      key={h.symbol}
+                      holding={h}
+                      expanded={expanded.has(h.symbol)}
+                      onToggle={() => toggle(h.symbol)}
+                      editingPrice={editingPrice?.symbol === h.symbol ? editingPrice.value : null}
+                      onStartEditPrice={() =>
+                        setEditingPrice({ symbol: h.symbol, value: h.price?.toString() ?? '' })
+                      }
+                      onChangePrice={(v) => setEditingPrice({ symbol: h.symbol, value: v })}
+                      onSavePrice={saveManualPrice}
+                      onCancelPrice={() => setEditingPrice(null)}
+                      onClearManual={() => clearManualPrice(h.symbol)}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {loading && <EmptyState icon={false}>加载中…</EmptyState>}
             {!loading && holdings.length === 0 && (
-              <div className="empty">
-                还没有持仓。先在「平台管理」创建平台，再到「交易流水」录入买入记录。
-              </div>
+              <EmptyState>
+                还没有持仓。
+                <br />
+                先在「平台管理」创建平台，再到「交易流水」录入买入记录。
+              </EmptyState>
             )}
           </div>
         </div>
@@ -198,8 +217,8 @@ export function Dashboard() {
               .map((p) => (
                 <div key={p.platformId}>
                   <div className="bar-row__head">
-                    <span>{p.platformName}</span>
-                    <span className="tnum" style={{ color: 'var(--text-dim)' }}>
+                    <span className="bar-row__name">{p.platformName}</span>
+                    <span className="bar-row__value tnum">
                       {formatMoney(p.marketValue)} · {formatPct(p.weight)}
                     </span>
                   </div>
@@ -212,14 +231,58 @@ export function Dashboard() {
                 </div>
               ))}
             {(data?.platforms ?? []).every((p) => p.marketValue === 0) && (
-              <div className="empty" style={{ padding: '20px 0' }}>
-                暂无持仓市值
-              </div>
+              <EmptyState compact>暂无持仓市值</EmptyState>
             )}
           </div>
         </div>
       </div>
     </main>
+  )
+}
+
+interface StatProps {
+  label: string
+  value: string
+  /** 正负决定配色；不传则用默认前景色 */
+  tone?: number | null
+  /** 涨跌幅胶囊，跟随 tone 配色 */
+  delta?: string
+  sub?: string
+  accent?: 'accent'
+  pending?: boolean
+}
+
+function Stat({ label, value, tone, delta, sub, accent, pending }: StatProps) {
+  // 左侧色带：涨跌指标跟随盈亏方向，其余用强调色或中性色
+  const stripe =
+    accent === 'accent'
+      ? ' stat--accent'
+      : tone === undefined || tone === null || tone === 0
+        ? ''
+        : tone > 0
+          ? ' stat--up'
+          : ' stat--down'
+  const toneClass = tone === undefined ? '' : ` ${pnlClass(tone)}`
+  const deltaTone =
+    tone === undefined || tone === null || tone === 0 ? 'flat' : tone > 0 ? 'up' : 'down'
+
+  return (
+    <div className={`stat${stripe}`}>
+      <div className="stat__label">{label}</div>
+      <div className={`stat__value tnum${toneClass}`}>
+        {pending ? <span className="skeleton skeleton--value" /> : value}
+      </div>
+      <div className="stat__sub">
+        {pending ? (
+          <span className="skeleton" style={{ width: 76 }} />
+        ) : (
+          <>
+            {delta && <span className={`delta delta--${deltaTone}`}>{delta}</span>}
+            {sub}
+          </>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -249,17 +312,22 @@ function HoldingRows({
   const isClosed = h.quantity === 0
   return (
     <>
-      <tr className="clickable" onClick={onToggle}>
+      <tr className={`clickable${expanded ? ' expanded' : ''}`} onClick={onToggle}>
         <td>
           <div className="symbol-cell">
-            <span className="symbol-cell__ticker">
-              {expanded ? '▾ ' : '▸ '}
-              {h.symbol}
-              {isClosed && <span className="tag tag--stale">已清仓</span>}
-              {h.isManualPrice && <span className="tag tag--manual">手动价</span>}
-              {h.quoteStale && <span className="tag tag--stale">行情过期</span>}
+            <IconChevronRight
+              size={14}
+              className={`row-chevron${expanded ? ' row-chevron--open' : ''}`}
+            />
+            <span className="symbol-cell__text">
+              <span className="symbol-cell__ticker">
+                {h.symbol}
+                {isClosed && <span className="tag tag--closed">已清仓</span>}
+                {h.isManualPrice && <span className="tag tag--manual">手动价</span>}
+                {h.quoteStale && <span className="tag tag--stale">行情过期</span>}
+              </span>
+              {h.name && <span className="symbol-cell__name">{h.name}</span>}
             </span>
-            {h.name && <span className="symbol-cell__name">{h.name}</span>}
           </div>
         </td>
         <td className="tnum">{isClosed ? '—' : formatQty(h.quantity)}</td>
@@ -270,7 +338,9 @@ function HoldingRows({
               <input
                 autoFocus
                 type="number"
+                inputMode="decimal"
                 step="any"
+                aria-label={`${h.symbol} 手动价格`}
                 value={editingPrice}
                 onChange={(e) => onChangePrice(e.target.value)}
                 onKeyDown={(e) => {
@@ -278,11 +348,21 @@ function HoldingRows({
                   if (e.key === 'Escape') onCancelPrice()
                 }}
               />
-              <button className="btn btn--ghost btn--sm" onClick={onSavePrice}>
-                ✓
+              <button
+                className="btn btn--ghost btn--icon"
+                onClick={onSavePrice}
+                title="保存"
+                aria-label="保存价格"
+              >
+                <IconCheck size={14} />
               </button>
-              <button className="btn btn--ghost btn--sm" onClick={onCancelPrice}>
-                ✕
+              <button
+                className="btn btn--ghost btn--icon"
+                onClick={onCancelPrice}
+                title="取消"
+                aria-label="取消编辑"
+              >
+                <IconX size={14} />
               </button>
             </span>
           ) : (
@@ -291,8 +371,13 @@ function HoldingRows({
                 {formatPrice(h.price)}
               </button>
               {h.isManualPrice && (
-                <button className="btn btn--ghost btn--sm" onClick={onClearManual} title="恢复自动抓取">
-                  ↺
+                <button
+                  className="btn btn--ghost btn--icon"
+                  onClick={onClearManual}
+                  title="恢复自动抓取"
+                  aria-label="恢复自动抓取"
+                >
+                  <IconRotateCcw size={13} />
                 </button>
               )}
             </span>
@@ -302,27 +387,45 @@ function HoldingRows({
         <td className={`tnum ${pnlClass(h.unrealizedPnl)}`}>
           {isClosed ? (
             <span className={pnlClass(h.realizedPnl)}>
-              {formatMoney(h.realizedPnl, { sign: true })}（已实现）
+              {formatMoney(h.realizedPnl, { sign: true })}
+              <div className="cell-sub">已实现</div>
             </span>
           ) : (
             <>
               {formatMoney(h.unrealizedPnl, { sign: true })}
-              <div style={{ fontSize: 11 }}>{formatPct(h.unrealizedPnlPct, { sign: true })}</div>
+              <div className="cell-sub">{formatPct(h.unrealizedPnlPct, { sign: true })}</div>
             </>
           )}
         </td>
         <td className={`tnum ${pnlClass(h.dayChange)}`}>
           {isClosed ? '—' : formatMoney(h.dayChange, { sign: true })}
           {!isClosed && h.dayChangePct !== null && (
-            <div style={{ fontSize: 11 }}>{formatPct(h.dayChangePct, { sign: true })}</div>
+            <div className="cell-sub">{formatPct(h.dayChangePct, { sign: true })}</div>
           )}
         </td>
-        <td className="tnum">{isClosed ? '—' : formatPct(h.weight)}</td>
+        <td className="tnum">
+          {isClosed ? (
+            '—'
+          ) : (
+            <span className="weight-cell">
+              <span className="weight-cell__track">
+                <span
+                  className="weight-cell__fill"
+                  style={{ width: `${Math.min(100, Math.max(2, (h.weight ?? 0) * 100))}%` }}
+                />
+              </span>
+              {formatPct(h.weight)}
+            </span>
+          )}
+        </td>
       </tr>
 
       {expanded &&
-        h.platforms.map((p) => (
-          <tr key={p.platformId} className="subrow">
+        h.platforms.map((p, i) => (
+          <tr
+            key={p.platformId}
+            className={`subrow${i === h.platforms.length - 1 ? ' subrow--last' : ''}`}
+          >
             <td>{p.platformName}</td>
             <td className="tnum">{p.quantity > 0 ? formatQty(p.quantity) : '—'}</td>
             <td className="tnum">{p.quantity > 0 ? formatPrice(p.avgCost) : '—'}</td>

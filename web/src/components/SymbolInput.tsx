@@ -9,10 +9,12 @@ interface Props {
   onPick?: (result: SymbolSearchResult) => void
   placeholder?: string
   autoFocus?: boolean
+  /** 供外层 label 的 htmlFor 关联 */
+  id?: string
 }
 
 /** 带联想的股票代码输入框。搜索走后端缓存的美股清单，输入即出结果。 */
-export function SymbolInput({ value, onChange, onPick, placeholder, autoFocus }: Props) {
+export function SymbolInput({ value, onChange, onPick, placeholder, autoFocus, id }: Props) {
   const [results, setResults] = useState<SymbolSearchResult[]>([])
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -74,6 +76,7 @@ export function SymbolInput({ value, onChange, onPick, placeholder, autoFocus }:
   return (
     <div className="symbol-input" ref={wrapRef}>
       <input
+        id={id}
         value={value}
         autoFocus={autoFocus}
         placeholder={placeholder ?? '如 AAPL'}

@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { api } from '../api/client'
+import { useConfirm } from '../components/ConfirmDialog'
+import { EmptyState } from '../components/EmptyState'
 import { ErrorAlert } from '../components/ErrorAlert'
 import { Modal } from '../components/Modal'
+import { IconPencil, IconPlus, IconTrash } from '../components/icons'
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
 import type { Platform, PortfolioResponse } from '../types'
 import { formatMoney, pnlClass } from '../utils/format'
@@ -21,6 +24,9 @@ export function Platforms() {
   })
   const [edit, setEdit] = useState<EditState | null>(null)
   const [saving, setSaving] = useState(false)
+  const { confirm, dialog } = useConfirm()
+  const uid = useId()
+  const fid = (name: string) => `${uid}-${name}`
 
   const save = async () => {
     if (!edit) return
@@ -40,26 +46,40 @@ export function Platforms() {
     }
   }
 
-  const remove = async (p: Platform) => {
-    if (!confirm(`确定删除平台「${p.name}」？`)) return
-    try {
-      await api.deletePlatform(p.id)
-      reload()
-    } catch (e) {
-      setError(errorMessage(e))
-    }
+  const remove = (p: Platform) => {
+    confirm({
+      title: '删除平台',
+      danger: true,
+      confirmLabel: '删除',
+      message: (
+        <>
+          确定删除平台 <strong>{p.name}</strong>？
+          <br />
+          如果这个平台下还有交易流水，删除会被拒绝。
+        </>
+      ),
+      onConfirm: async () => {
+        try {
+          await api.deletePlatform(p.id)
+          reload()
+        } catch (e) {
+          setError(errorMessage(e))
+        }
+      },
+    })
   }
 
   const statsFor = (id: number): PortfolioResponse['platforms'][number] | undefined =>
     data?.portfolio.platforms.find((x) => x.platformId === id)
 
   return (
-    <main className="page">
+    <main className="page" id="main">
       <div className="page__header">
         <h1 className="page__title">平台管理</h1>
         <span className="page__subtitle">你的持仓分散在哪些券商</span>
         <div className="topbar__spacer" />
         <button className="btn btn--primary" onClick={() => setEdit({ ...EMPTY })}>
+          <IconPlus size={14} />
           新增平台
         </button>
       </div>
@@ -67,60 +87,69 @@ export function Platforms() {
       <ErrorAlert message={error} onDismiss={() => setError(null)} />
 
       <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>平台</th>
-              <th>持仓标的数</th>
-              <th>持仓市值</th>
-              <th>持仓成本</th>
-              <th>浮动盈亏</th>
-              <th>已实现盈亏</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {data?.platforms.map((p) => {
-              const s = statsFor(p.id)
-              return (
-                <tr key={p.id}>
-                  <td>
-                    <div className="symbol-cell">
-                      <span className="symbol-cell__ticker">{p.name}</span>
-                      {p.note && <span className="symbol-cell__name">{p.note}</span>}
-                    </div>
-                  </td>
-                  <td className="tnum">{s?.holdingCount ?? 0}</td>
-                  <td className="tnum">{formatMoney(s?.marketValue ?? 0)}</td>
-                  <td className="tnum">{formatMoney(s?.costBasis ?? 0)}</td>
-                  <td className={`tnum ${pnlClass(s?.unrealizedPnl)}`}>
-                    {formatMoney(s?.unrealizedPnl ?? 0, { sign: true })}
-                  </td>
-                  <td className={`tnum ${pnlClass(s?.realizedPnl)}`}>
-                    {formatMoney(s?.realizedPnl ?? 0, { sign: true })}
-                  </td>
-                  <td>
-                    <div className="row-actions">
-                      <button
-                        className="btn btn--ghost btn--sm"
-                        onClick={() => setEdit({ id: p.id, name: p.name, note: p.note ?? '' })}
-                      >
-                        编辑
-                      </button>
-                      <button className="btn btn--danger btn--sm" onClick={() => remove(p)}>
-                        删除
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>平台</th>
+                <th>持仓标的数</th>
+                <th>持仓市值</th>
+                <th>持仓成本</th>
+                <th>浮动盈亏</th>
+                <th>已实现盈亏</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {data?.platforms.map((p) => {
+                const s = statsFor(p.id)
+                return (
+                  <tr key={p.id}>
+                    <td>
+                      <div className="symbol-cell__text">
+                        <span className="symbol-cell__ticker">{p.name}</span>
+                        {p.note && <span className="symbol-cell__name">{p.note}</span>}
+                      </div>
+                    </td>
+                    <td className="tnum">{s?.holdingCount ?? 0}</td>
+                    <td className="tnum">{formatMoney(s?.marketValue ?? 0)}</td>
+                    <td className="tnum">{formatMoney(s?.costBasis ?? 0)}</td>
+                    <td className={`tnum ${pnlClass(s?.unrealizedPnl)}`}>
+                      {formatMoney(s?.unrealizedPnl ?? 0, { sign: true })}
+                    </td>
+                    <td className={`tnum ${pnlClass(s?.realizedPnl)}`}>
+                      {formatMoney(s?.realizedPnl ?? 0, { sign: true })}
+                    </td>
+                    <td>
+                      <div className="row-actions">
+                        <button
+                          className="btn btn--ghost btn--icon"
+                          onClick={() => setEdit({ id: p.id, name: p.name, note: p.note ?? '' })}
+                          title="编辑"
+                          aria-label={`编辑平台 ${p.name}`}
+                        >
+                          <IconPencil size={14} />
+                        </button>
+                        <button
+                          className="btn btn--danger btn--icon"
+                          onClick={() => remove(p)}
+                          title="删除"
+                          aria-label={`删除平台 ${p.name}`}
+                        >
+                          <IconTrash size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
         {!loading && data?.platforms.length === 0 && (
-          <div className="empty">还没有平台。先添加你使用的券商，再去录入交易流水。</div>
+          <EmptyState>还没有平台。先添加你使用的券商，再去录入交易流水。</EmptyState>
         )}
-        {loading && <div className="empty">加载中…</div>}
+        {loading && <EmptyState icon={false}>加载中…</EmptyState>}
       </div>
 
       {edit && (
@@ -144,8 +173,11 @@ export function Platforms() {
         >
           <div className="form-grid">
             <div className="field form-grid--full">
-              <label className="field__label">平台名称</label>
+              <label className="field__label" htmlFor={fid('name')}>
+                平台名称
+              </label>
               <input
+                id={fid('name')}
                 autoFocus
                 value={edit.name}
                 placeholder="如 富途、老虎、盈透"
@@ -154,8 +186,11 @@ export function Platforms() {
               />
             </div>
             <div className="field form-grid--full">
-              <label className="field__label">备注（可选）</label>
+              <label className="field__label" htmlFor={fid('note')}>
+                备注（可选）
+              </label>
               <input
+                id={fid('note')}
                 value={edit.note}
                 placeholder="账号说明、用途等"
                 onChange={(e) => setEdit({ ...edit, note: e.target.value })}
@@ -164,6 +199,8 @@ export function Platforms() {
           </div>
         </Modal>
       )}
+
+      {dialog}
     </main>
   )
 }
