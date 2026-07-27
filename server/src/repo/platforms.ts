@@ -74,13 +74,26 @@ export function updatePlatform(
   return requirePlatform(id)
 }
 
+/**
+ * 删除平台。名下还有任何记录都不让删——交易和资金记录都带外键指向平台，
+ * 硬删会留下悬空引用，而这两类记录的历史都是不可再生的。
+ */
 export function deletePlatform(id: number): void {
   requirePlatform(id)
   const { c } = db
     .prepare('SELECT COUNT(*) AS c FROM transactions WHERE platform_id = ?')
     .get(id) as { c: number }
-  if (c > 0) {
-    throw conflict(`该平台下还有 ${c} 笔交易记录，请先删除或转移这些记录`, { transactionCount: c })
+  const { f } = db
+    .prepare('SELECT COUNT(*) AS f FROM cash_flows WHERE platform_id = ?')
+    .get(id) as { f: number }
+  if (c > 0 || f > 0) {
+    const parts: string[] = []
+    if (c > 0) parts.push(`${c} 笔交易记录`)
+    if (f > 0) parts.push(`${f} 笔资金记录`)
+    throw conflict(`该平台下还有${parts.join('和')}，请先删除或转移这些记录`, {
+      transactionCount: c,
+      cashFlowCount: f,
+    })
   }
   db.prepare('DELETE FROM platforms WHERE id = ?').run(id)
 }

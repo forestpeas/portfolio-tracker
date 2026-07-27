@@ -1,4 +1,7 @@
 import type {
+  CashFlow,
+  CashFlowType,
+  FundsOverview,
   Platform,
   PortfolioResponse,
   SymbolSearchResult,
@@ -80,6 +83,29 @@ export const api = {
     )
   },
 
+  // 资金
+  listCashFlows: (filter: {
+    platformId?: number
+    from?: string
+    to?: string
+    type?: CashFlowType
+    limit?: number
+    offset?: number
+  } = {}) => {
+    const qs = new URLSearchParams()
+    for (const [k, v] of Object.entries(filter)) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
+    }
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<{ items: CashFlow[]; total: number }>(`/cash-flows${suffix}`)
+  },
+  createCashFlow: (input: CashFlowInput) =>
+    request<CashFlow>('/cash-flows', { method: 'POST', body: body(input) }),
+  updateCashFlow: (id: number, input: CashFlowInput) =>
+    request<CashFlow>(`/cash-flows/${id}`, { method: 'PATCH', body: body(input) }),
+  deleteCashFlow: (id: number) => request<void>(`/cash-flows/${id}`, { method: 'DELETE' }),
+  getFundsOverview: () => request<FundsOverview>('/cash-flows/overview'),
+
   // 组合
   getPortfolio: (refresh = false) =>
     request<PortfolioResponse>(`/portfolio${refresh ? '?refresh=1' : ''}`),
@@ -109,5 +135,13 @@ export interface TransactionInput {
   quantity: number
   price: number
   fee: number
+  note: string | null
+}
+
+export interface CashFlowInput {
+  platformId: number
+  type: CashFlowType
+  amount: number
+  date: string
   note: string | null
 }

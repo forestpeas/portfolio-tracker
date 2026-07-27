@@ -7,6 +7,7 @@ import type {
   PortfolioSummary,
   Quote,
 } from './types.js'
+import type { CashLedger } from './returns.js'
 import { QTY_EPSILON, roundMoney, roundPrice, safeDiv } from '../util/num.js'
 
 export interface AggregateInput {
@@ -14,6 +15,11 @@ export interface AggregateInput {
   quotes: ReadonlyMap<string, Quote>
   platformNames: ReadonlyMap<number, string>
   instrumentNames: ReadonlyMap<string, string | null>
+  /**
+   * 现金账本。不传、或用户还没录过任何现金流水（tracked = false）时，
+   * 按「没有现金」处理，总资产退化为持仓市值——理由见 aggregate() 内的说明。
+   */
+  cash?: CashLedger
 }
 
 function toPlatformHolding(
@@ -43,6 +49,15 @@ function toPlatformHolding(
  */
 export function aggregate(input: AggregateInput): PortfolioResponse {
   const { lots, quotes, platformNames, instrumentNames } = input
+
+  /*
+   * 没录过现金流水时，账本算出来的「余额」只是买卖净额（≈ −持仓成本），
+   * 不代表账上真有那么多负现金——只是我们不知道他往里转了多少钱。
+   * 拿它去加总资产，会把总资产砍成浮动盈亏，首页那个最大的数字直接错掉。
+   * 所以此时整个现金账本按「不存在」处理，总资产退化为持仓市值。
+   * 资金页会另行提示「补上入金记录才对得上券商账户」。
+   */
+  const cash = input.cash?.tracked ? input.cash : undefined
 
   const bySymbol = new Map<string, Lot[]>()
   for (const lot of lots) {
@@ -127,6 +142,7 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     [...open, ...closed].reduce((s, h) => s + h.dividendIncome, 0),
   )
   const prevMarketValue = roundMoney(totalMarketValue - totalDayChange)
+  const cashBalance = cash?.balance ?? 0
 
   const summary: PortfolioSummary = {
     marketValue: totalMarketValue,
@@ -138,11 +154,19 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     realizedPnl: totalRealized,
     dividendIncome: totalDividend,
     totalPnl: roundMoney(totalUnrealized + totalRealized + totalDividend),
+    cashBalance,
+    totalAssets: roundMoney(totalMarketValue + cashBalance),
+    cashTracked: input.cash?.tracked ?? false,
     holdingCount: open.length,
     hasMissingPrice: open.some((h) => h.price === null),
   }
 
-  const platforms = buildPlatformBreakdown([...open, ...closed], platformNames, totalMarketValue)
+  const platforms = buildPlatformBreakdown(
+    [...open, ...closed],
+    platformNames,
+    totalMarketValue,
+    cash,
+  )
 
   const fetchedTimes = [...quotes.values()]
     .map((q) => q.fetchedAt)
@@ -156,24 +180,29 @@ function buildPlatformBreakdown(
   holdings: readonly Holding[],
   platformNames: ReadonlyMap<number, string>,
   totalMarketValue: number,
+  cash?: CashLedger,
 ): PlatformBreakdown[] {
   const acc = new Map<number, PlatformBreakdown>()
+
+  const blank = (platformId: number, platformName: string): PlatformBreakdown => ({
+    platformId,
+    platformName,
+    marketValue: 0,
+    costBasis: 0,
+    unrealizedPnl: 0,
+    realizedPnl: 0,
+    dividendIncome: 0,
+    cashBalance: 0,
+    totalAssets: 0,
+    weight: null,
+    holdingCount: 0,
+  })
 
   for (const h of holdings) {
     for (const p of h.platforms) {
       let entry = acc.get(p.platformId)
       if (!entry) {
-        entry = {
-          platformId: p.platformId,
-          platformName: p.platformName,
-          marketValue: 0,
-          costBasis: 0,
-          unrealizedPnl: 0,
-          realizedPnl: 0,
-          dividendIncome: 0,
-          weight: null,
-          holdingCount: 0,
-        }
+        entry = blank(p.platformId, p.platformName)
         acc.set(p.platformId, entry)
       }
       entry.marketValue += p.marketValue ?? 0
@@ -187,19 +216,17 @@ function buildPlatformBreakdown(
 
   // 补上没有任何流水的平台，让平台管理页能显示 0
   for (const [id, name] of platformNames) {
-    if (!acc.has(id)) {
-      acc.set(id, {
-        platformId: id,
-        platformName: name,
-        marketValue: 0,
-        costBasis: 0,
-        unrealizedPnl: 0,
-        realizedPnl: 0,
-        dividendIncome: 0,
-        weight: 0,
-        holdingCount: 0,
-      })
+    if (!acc.has(id)) acc.set(id, { ...blank(id, name), weight: 0 })
+  }
+
+  for (const [id, balance] of cash?.byPlatform ?? []) {
+    let entry = acc.get(id)
+    if (!entry) {
+      // 只有现金、没有持仓的平台照样要出现，否则那笔钱在页面上就消失了
+      entry = { ...blank(id, platformNames.get(id) ?? `#${id}`), weight: 0 }
+      acc.set(id, entry)
     }
+    entry.cashBalance = balance
   }
 
   return [...acc.values()]
@@ -210,6 +237,8 @@ function buildPlatformBreakdown(
       unrealizedPnl: roundMoney(e.unrealizedPnl),
       realizedPnl: roundMoney(e.realizedPnl),
       dividendIncome: roundMoney(e.dividendIncome),
+      cashBalance: roundMoney(e.cashBalance),
+      totalAssets: roundMoney(e.marketValue + e.cashBalance),
       weight: safeDiv(e.marketValue, totalMarketValue) ?? 0,
     }))
     .sort((a, b) => b.marketValue - a.marketValue)

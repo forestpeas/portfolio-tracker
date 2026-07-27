@@ -1,18 +1,22 @@
 import { aggregate } from '../domain/aggregate.js'
 import { buildLots } from '../domain/positions.js'
+import { computeCashLedger, computeReturns, type ReturnsResult } from '../domain/returns.js'
 import type { Lot, PortfolioResponse, Transaction } from '../domain/types.js'
 import { nameMap } from '../repo/instruments.js'
+import { allCashFlowInputs } from '../repo/cash-flows.js'
 import { listPlatforms } from '../repo/platforms.js'
 import { allLotInputs, distinctSymbols, listTransactions } from '../repo/transactions.js'
+import { todayLocal } from '../util/date.js'
 import { getQuotes } from './quotes.js'
 
 function platformNameMap(): Map<number, string> {
   return new Map(listPlatforms().map((p) => [p.id, p.name]))
 }
 
-/** 组合总览：读全量流水 → 算持仓 → 套行情 → 聚合 */
+/** 组合总览：读全量流水 → 算持仓 → 套行情 → 合上现金 → 聚合 */
 export async function getPortfolio(opts: { refresh?: boolean } = {}): Promise<PortfolioResponse> {
-  const lots = buildLots(allLotInputs())
+  const transactions = allLotInputs()
+  const lots = buildLots(transactions)
   const symbols = [...new Set(lots.map((l) => l.symbol))]
   const quotes = await getQuotes(symbols, { refresh: opts.refresh })
   return aggregate({
@@ -20,7 +24,30 @@ export async function getPortfolio(opts: { refresh?: boolean } = {}): Promise<Po
     quotes,
     platformNames: platformNameMap(),
     instrumentNames: nameMap(),
+    cash: computeCashLedger(transactions, allCashFlowInputs()),
   })
+}
+
+/**
+ * 资金页数据：现金账本 + XIRR。
+ *
+ * 期末总资产用的是**当前**市值——缺行情的标的市值算不出来，会被当成 0，
+ * XIRR 会因此偏低。summary.hasMissingPrice 为 true 时前端要把这一点讲明白。
+ */
+export interface FundsOverview {
+  returns: ReturnsResult
+  summary: PortfolioResponse['summary']
+  platforms: PortfolioResponse['platforms']
+}
+
+export async function getFundsOverview(): Promise<FundsOverview> {
+  const portfolio = await getPortfolio()
+  const returns = computeReturns({
+    cashFlows: allCashFlowInputs(),
+    endingValue: portfolio.summary.totalAssets,
+    asOf: todayLocal(),
+  })
+  return { returns, summary: portfolio.summary, platforms: portfolio.platforms }
 }
 
 export interface HoldingDetail {

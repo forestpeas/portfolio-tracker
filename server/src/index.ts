@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { dbPath, migrate } from './db/index.js'
+import { cashFlowsRouter } from './routes/cash-flows.js'
 import { platformsRouter } from './routes/platforms.js'
 import { portfolioRouter } from './routes/portfolio.js'
 import { quotesRouter, symbolsRouter } from './routes/quotes.js'
@@ -23,6 +24,7 @@ app.get('/api/health', (_req, res) => {
 
 app.use('/api/platforms', platformsRouter)
 app.use('/api/transactions', transactionsRouter)
+app.use('/api/cash-flows', cashFlowsRouter)
 app.use('/api/portfolio', portfolioRouter)
 app.use('/api/quotes', quotesRouter)
 app.use('/api/symbols', symbolsRouter)

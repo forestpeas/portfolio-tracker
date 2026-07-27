@@ -571,6 +571,15 @@ a:focus-visible {
   font-weight: 500;
 }
 
+/* 「持仓 + 现金」里的加号。
+ * 和 .returns__op 同一个角色：它是运算符，不是第三个数，所以比两边淡一档、
+ * 走等宽字体，并留出不可压缩的左右内边距，免得贴上前一个金额读成「$1,234+」。 */
+.overview__op {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  padding: 0 var(--s-2);
+}
+
 /* --- 右区：总回报等式 --- */
 .returns {
   padding: var(--s-7);
@@ -721,6 +730,141 @@ a:focus-visible {
      * 这里运算符独占一列，间隔由 column-gap 保证，padding 只会把它推偏 */
     padding: 0;
   }
+}
+
+/* --- 资金页：收益率三口径 ---
+ *
+ * 总览页的右区是一条加法等式（浮动 + 已实现 + 分红 = 总回报），这里不是：
+ * XIRR、简单收益率、TWR 是同一件事的三种口径，彼此不能相加，
+ * 所以没有运算符，也不做 subgrid 对齐——那种排版会暗示它们可以横着读成一行算式。
+ *
+ * 改成竖排的说明块：每个口径「标题 / 数值 / 一句解释」自成一段。
+ * 那句解释不是装饰，是这块 UI 成立的前提——三个百分比并排摆着不加解释，
+ * 会被当成三个可比的数，而 XIRR 测资金回报、TWR 测选股能力，混着读会得出反的结论。 */
+.rates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--s-7);
+}
+
+.rate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.rate__title {
+  font-size: var(--t-micro);
+  color: var(--text-faint);
+}
+
+.rate__value {
+  font-size: var(--t-lead);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* 主口径：XIRR 是这一页的答案，其余两个是它的参照物，字号拉开一档 */
+.rate--lead .rate__value {
+  font-size: var(--t-metric);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+/* 算不出来时这一格是「待录入金」「待建」这类短语，不是数字：
+ * 走正文字体（覆盖 .tnum 的等宽），并降一档字重，免得读成一个数值。 */
+.rate__value--na {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  color: var(--text-faint);
+  letter-spacing: normal;
+}
+
+.rate__desc {
+  margin: var(--s-2) 0 0;
+  font-size: var(--t-micro);
+  line-height: 1.55;
+  color: var(--text-faint);
+  /* 说明文字要读得成句，限宽在 40 字上下，比一整格宽度舒服 */
+  max-width: 34em;
+}
+
+/* 收益率的统计区间。跟在「收益率」标签后面，说明这个百分比是从哪天算起的 */
+.returns__since {
+  font-size: var(--t-small);
+  color: var(--text-faint);
+}
+
+/* --- 资金页：现金余额算式 ---
+ *
+ * 余额是算出来的，不是存下来的（见 PRODUCT.md 的原则 #1）。
+ * 把七个加数一行行摊开，是为了能拿去和券商账户对账——对不上时一眼看出
+ * 是哪一项漏了，而不是只知道「差了 371 块」。 */
+.ledger {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  font-size: var(--t-small);
+}
+
+.ledger__row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s-5);
+  color: var(--text-dim);
+}
+
+/* 合计行：上面一条分隔线把它和加数分开，跟纸质账单同一个惯例 */
+.ledger__row--total {
+  margin-top: var(--s-2);
+  padding-top: var(--s-5);
+  border-top: 1px solid var(--border);
+  color: var(--text);
+  font-weight: 600;
+  font-size: var(--t-body);
+}
+
+/* 卡片末尾的补充说明 */
+.card__note {
+  margin: var(--s-6) 0 0;
+  font-size: var(--t-micro);
+  line-height: 1.55;
+  color: var(--text-faint);
+}
+
+/* 侧栏里多张卡片竖排 */
+.side-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-6);
+}
+
+/* 侧栏卡片里的窄表格：列少、空间紧，行距收一档 */
+.table--compact thead th,
+.table--compact tbody td {
+  padding: var(--s-3) var(--s-4);
+  font-size: var(--t-small);
+}
+
+.table--compact thead th {
+  background: transparent;
+}
+
+/* 区块标题后面的计数，比标题淡一档 */
+.section-head__count {
+  font-size: var(--t-small);
+  color: var(--text-faint);
+}
+
+/* 区块标题栏里的下拉筛选：不占满宽，也不该和标题一样高 */
+.section-head select {
+  width: auto;
+  min-width: 120px;
+  padding: var(--s-3) var(--s-5);
+  padding-right: 30px;
+  font-size: var(--t-small);
 }
 
 /* 涨跌幅小胶囊 */
@@ -1425,6 +1569,29 @@ select {
   background: var(--tint-accent);
   color: var(--accent-text);
   border: 1px solid var(--tint-accent-border);
+}
+
+/* 资金流水的类型标签。
+ *
+ * 这两档不表示进出方向——方向由金额列的 +/− 表达，涂色是第二遍；
+ * 而且进出没有涨跌语义，借 --up/--down 会在「绿涨红跌」开关上线时跟着翻转，
+ * 传达一个不存在的方向（同 .pnl-dividend 的理由）。
+ *
+ * 它们表达的是本页真正的分界：哪些流水进 XIRR。
+ * 入金/出金是本金进出，是收益率的分母；利息/费用只挪动余额，不改变本金。
+ * 光看「入金 / 利息」四个字看不出这个区别，值得占一个视觉通道。
+ * 两档都走中性色，不消耗颜色预算——靠实心 / 描边区分，同 tag--closed 与 tag--manual。 */
+.tag--cash-principal {
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tag--cash-minor {
+  background: transparent;
+  color: var(--text-faint);
+  border: 1px solid var(--border-strong);
+  font-weight: 500;
 }
 
 /* 数量输入框 + 右侧「填入」快捷按钮 */

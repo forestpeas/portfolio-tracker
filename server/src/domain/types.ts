@@ -1,5 +1,8 @@
 export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND'
 
+/** 买卖之外的现金变动。入金/利息为进账，出金/账户费用为出账。 */
+export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
+
 export interface Platform {
   id: number
   name: string
@@ -29,6 +32,19 @@ export interface Transaction {
   price: number
   /** 本笔费用合计；DIVIDEND 时为预扣税 */
   fee: number
+  note: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** 一笔现金进出。金额恒为正，方向由 type 决定。 */
+export interface CashFlow {
+  id: number
+  platformId: number
+  type: CashFlowType
+  /** 正数，方向看 type */
+  amount: number
+  date: string // YYYY-MM-DD
   note: string | null
   createdAt: string
   updatedAt: string
@@ -128,6 +144,12 @@ export interface PortfolioSummary {
   dividendIncome: number
   /** 浮动 + 已实现 + 分红 */
   totalPnl: number
+  /** 现金余额，由入出金与买卖流水重放得出 */
+  cashBalance: number
+  /** 总资产 = 持仓市值 + 现金余额 */
+  totalAssets: number
+  /** 是否录过现金流水。没录过时现金只是买卖净额，不是真实余额 */
+  cashTracked: boolean
   holdingCount: number
   /** 存在缺价标的时为 true，前端提示总额不完整 */
   hasMissingPrice: boolean
@@ -141,6 +163,10 @@ export interface PlatformBreakdown {
   unrealizedPnl: number
   realizedPnl: number
   dividendIncome: number
+  /** 该平台的现金余额 */
+  cashBalance: number
+  /** 该平台总资产 = 市值 + 现金 */
+  totalAssets: number
   weight: number | null
   holdingCount: number
 }

@@ -1,0 +1,397 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  computeCashLedger,
+  computeReturns,
+  xirr,
+  type CashFlowInput,
+  type XirrFlow,
+} from '../src/domain/returns.ts'
+import type { LotInput } from '../src/domain/positions.ts'
+import { buildLots } from '../src/domain/positions.ts'
+import { aggregate } from '../src/domain/aggregate.ts'
+import type { Quote } from '../src/domain/types.ts'
+
+let nextId = 1
+function tx(p: Partial<LotInput> & Pick<LotInput, 'type' | 'quantity' | 'price'>): LotInput {
+  return {
+    id: p.id ?? nextId++,
+    platformId: p.platformId ?? 1,
+    symbol: p.symbol ?? 'AAPL',
+    tradeDate: p.tradeDate ?? '2026-01-01',
+    fee: p.fee ?? 0,
+    ...p,
+  } as LotInput
+}
+
+function cash(p: Partial<CashFlowInput> & Pick<CashFlowInput, 'type' | 'amount'>): CashFlowInput {
+  return {
+    platformId: p.platformId ?? 1,
+    date: p.date ?? '2026-01-01',
+    ...p,
+  }
+}
+
+function close(actual: number | null, expected: number, tolerance = 0.005, msg?: string) {
+  assert.ok(actual !== null, msg ?? `expected ${expected}, got null`)
+  assert.ok(
+    Math.abs(actual - expected) < tolerance,
+    msg ?? `expected ${expected}, got ${actual}`,
+  )
+}
+
+// 固定 asOf。跟 positions.test.ts 同一个理由：不固定的话「距今多少年」会随真实
+// 日期漂移，XIRR 每天都不一样，测试会在某天突然变红。
+const AS_OF = '2026-07-26'
+
+// ---------------------------------------------------------------------------
+// 现金余额
+// ---------------------------------------------------------------------------
+
+test('现金余额 = 入金 − 出金 + 利息 − 费用 − 买入 + 卖出 + 分红', () => {
+  const led = computeCashLedger(
+    [
+      tx({ type: 'BUY', quantity: 10, price: 100, fee: 1, tradeDate: '2026-02-01' }),
+      tx({ type: 'SELL', quantity: 4, price: 150, fee: 2, tradeDate: '2026-03-01' }),
+      tx({ type: 'DIVIDEND', quantity: 6, price: 1, fee: 1.8, tradeDate: '2026-04-01' }),
+    ],
+    [
+      cash({ type: 'DEPOSIT', amount: 5000, date: '2026-01-01' }),
+      cash({ type: 'WITHDRAW', amount: 500, date: '2026-05-01' }),
+      cash({ type: 'INTEREST', amount: 12.34, date: '2026-06-01' }),
+      cash({ type: 'FEE', amount: 3, date: '2026-06-30' }),
+    ],
+  )
+
+  const buyCost = 10 * 100 + 1 // 1001
+  const sellProceeds = 4 * 150 - 2 // 598
+  const dividend = 6 * 1 - 1.8 // 4.2
+  close(led.balance, 5000 - 500 + 12.34 - 3 - buyCost + sellProceeds + dividend) // 4110.54
+  close(led.netContribution, 4500)
+  close(led.buyCost, buyCost)
+  close(led.sellProceeds, sellProceeds)
+  close(led.dividend, dividend)
+  assert.equal(led.tracked, true)
+})
+
+test('没录过现金流水时 tracked 为 false，余额只是买卖净额', () => {
+  const led = computeCashLedger([tx({ type: 'BUY', quantity: 1, price: 100 })], [])
+  assert.equal(led.tracked, false)
+  close(led.balance, -100)
+})
+
+test('现金余额分平台统计', () => {
+  const led = computeCashLedger(
+    [tx({ type: 'BUY', quantity: 10, price: 100, platformId: 1, tradeDate: '2026-02-01' })],
+    [
+      cash({ type: 'DEPOSIT', amount: 3000, platformId: 1 }),
+      cash({ type: 'DEPOSIT', amount: 2000, platformId: 2 }),
+    ],
+  )
+  close(led.byPlatform.get(1) ?? null, 2000)
+  close(led.byPlatform.get(2) ?? null, 2000)
+  close(led.balance, 4000)
+})
+
+// ---------------------------------------------------------------------------
+// XIRR：验收标准
+// ---------------------------------------------------------------------------
+
+test('一年前入金 10 万、如今总资产 12 万 → XIRR ≈ 20%', () => {
+  const r = computeReturns({
+    cashFlows: [cash({ type: 'DEPOSIT', amount: 100_000, date: '2025-07-26' })],
+    endingValue: 120_000,
+    asOf: AS_OF,
+  })
+  // 2025-07-26 → 2026-07-26 是 365 天，正好一年，年化就等于简单收益率
+  close(r.xirr, 0.2, 0.001)
+  close(r.simpleReturn, 0.2)
+  assert.equal(r.xirrUnavailable, null)
+  close(r.netContribution, 100_000)
+  close(r.netGain, 20_000)
+})
+
+test('分两次入金：XIRR 高于简单收益率，且可手工验算', () => {
+  // 年初 5 万（待满 1 年），年中 5 万（只待了半年），期末 11 万
+  const r = computeReturns({
+    cashFlows: [
+      cash({ type: 'DEPOSIT', amount: 50_000, date: '2025-07-26' }),
+      cash({ type: 'DEPOSIT', amount: 50_000, date: '2026-01-26' }),
+    ],
+    endingValue: 110_000,
+    asOf: AS_OF,
+  })
+
+  close(r.simpleReturn, 0.1) // 简单口径：赚 1 万 / 投 10 万 = 10%
+  assert.ok(r.xirr !== null)
+  assert.ok(
+    r.xirr! > r.simpleReturn!,
+    `后一半资金只待了半年，年化必须高于简单收益率：xirr=${r.xirr} simple=${r.simpleReturn}`,
+  )
+
+  // 手工验算：贴现到第一笔现金流那天（2025-07-26），把解回代应当得到 0
+  const days = (from: string, to: string) =>
+    (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000
+  const x = 1 + r.xirr!
+  const npv =
+    -50_000 +
+    -50_000 * Math.pow(x, -days('2025-07-26', '2026-01-26') / 365) + // 184 天
+    110_000 * Math.pow(x, -days('2025-07-26', AS_OF) / 365) // 365 天
+  assert.ok(Math.abs(npv) < 0.01, `解回代 NPV 应为 0，实际 ${npv}`)
+
+  // 约 13.5%：比 10% 高，因为后 5 万只干了半年活却也分到了同样的绝对收益
+  close(r.xirr, 0.135, 0.01)
+})
+
+test('全部亏光 → XIRR = −100%', () => {
+  const r = computeReturns({
+    cashFlows: [cash({ type: 'DEPOSIT', amount: 100_000, date: '2025-07-26' })],
+    endingValue: 0,
+    asOf: AS_OF,
+  })
+  assert.equal(r.xirr, -1)
+  assert.equal(r.xirrUnavailable, null)
+  close(r.simpleReturn, -1)
+})
+
+test('几乎亏光（剩 1 块）→ XIRR 接近 −100% 且不为 NaN', () => {
+  const r = computeReturns({
+    cashFlows: [cash({ type: 'DEPOSIT', amount: 100_000, date: '2025-07-26' })],
+    endingValue: 1,
+    asOf: AS_OF,
+  })
+  assert.ok(r.xirr !== null)
+  assert.ok(Number.isFinite(r.xirr!))
+  assert.ok(r.xirr! < -0.99 && r.xirr! > -1, `期望接近 −100%，实际 ${r.xirr}`)
+})
+
+test('现金流全为正（只出金没入金）不崩溃，返回 null 并说明原因', () => {
+  const r = computeReturns({
+    cashFlows: [cash({ type: 'WITHDRAW', amount: 1000, date: '2026-01-01' })],
+    endingValue: 5000,
+    asOf: AS_OF,
+  })
+  assert.equal(r.xirr, null)
+  assert.equal(r.xirrUnavailable, 'NO_SOLUTION')
+})
+
+test('一笔资金流水都没有时返回 NO_FLOWS，不是 NO_SOLUTION', () => {
+  const r = computeReturns({ cashFlows: [], endingValue: 12_345, asOf: AS_OF })
+  assert.equal(r.xirr, null)
+  assert.equal(r.xirrUnavailable, 'NO_FLOWS')
+  assert.equal(r.simpleReturn, null) // 没有净入金，分母为 0
+  close(r.netContribution, 0)
+})
+
+test('全部现金流在同一天：没有时间跨度，返回 NO_TIME_SPAN', () => {
+  const r = computeReturns({
+    cashFlows: [cash({ type: 'DEPOSIT', amount: 10_000, date: AS_OF })],
+    endingValue: 10_500,
+    asOf: AS_OF,
+  })
+  assert.equal(r.xirr, null)
+  assert.equal(r.xirrUnavailable, 'NO_TIME_SPAN')
+})
+
+test('利息和账户费用不进 XIRR 方程，只影响余额', () => {
+  const base = [cash({ type: 'DEPOSIT', amount: 100_000, date: '2025-07-26' })]
+  const a = computeReturns({ cashFlows: base, endingValue: 120_000, asOf: AS_OF })
+  const b = computeReturns({
+    cashFlows: [...base, cash({ type: 'INTEREST', amount: 800, date: '2026-01-01' })],
+    endingValue: 120_000,
+    asOf: AS_OF,
+  })
+  // 利息是账户内部产生的回报，不是新投入的本金，期末价值相同则收益率必须相同
+  assert.equal(a.xirr, b.xirr)
+  assert.equal(a.flowCount, b.flowCount)
+})
+
+// ---------------------------------------------------------------------------
+// XIRR 求解器本身
+// ---------------------------------------------------------------------------
+
+test('XIRR 与 Excel 对齐：不规则现金流', () => {
+  // Excel: XIRR({-10000, 2750, 4250, 3250, 2750}, {2024-01-01, 2024-03-01, 2024-10-30, 2025-02-15, 2025-04-01}) ≈ 0.3733625
+  const flows: XirrFlow[] = [
+    { date: '2024-01-01', amount: -10_000 },
+    { date: '2024-03-01', amount: 2750 },
+    { date: '2024-10-30', amount: 4250 },
+    { date: '2025-02-15', amount: 3250 },
+    { date: '2025-04-01', amount: 2750 },
+  ]
+  close(xirr(flows), 0.3733625, 1e-5)
+})
+
+test('翻倍用了整两年 → 年化约 41.4%', () => {
+  const r = xirr([
+    { date: '2024-07-26', amount: -1000 },
+    { date: '2026-07-26', amount: 2000 },
+  ])
+  // 730 天 / 365 = 2 年，(1+r)^2 = 2 → r = √2 − 1
+  close(r, Math.SQRT2 - 1, 1e-6)
+})
+
+test('现金流反复变号仍能收敛到一个有限解', () => {
+  const r = xirr([
+    { date: '2024-01-01', amount: -1000 },
+    { date: '2024-06-01', amount: 3000 },
+    { date: '2025-01-01', amount: -2500 },
+    { date: '2026-01-01', amount: 600 },
+  ])
+  if (r !== null) assert.ok(Number.isFinite(r), `不应返回 ${r}`)
+})
+
+test('极端收益不返回 Infinity', () => {
+  const r = xirr([
+    { date: '2026-07-01', amount: -1 },
+    { date: '2026-07-26', amount: 1_000_000 },
+  ])
+  assert.ok(r === null || Number.isFinite(r), `不应返回 ${r}`)
+})
+
+test('缺少正负号变化的现金流返回 null', () => {
+  assert.equal(
+    xirr([
+      { date: '2026-01-01', amount: -100 },
+      { date: '2026-06-01', amount: -200 },
+    ]),
+    null,
+    '全是投入，钱没回来过，方程无解',
+  )
+  assert.equal(
+    xirr([
+      { date: '2026-01-01', amount: 100 },
+      { date: '2026-06-01', amount: 200 },
+    ]),
+    null,
+    '全是收回，没投过钱，方程无解',
+  )
+})
+
+test('少于两笔有效现金流返回 null', () => {
+  assert.equal(xirr([]), null)
+  assert.equal(xirr([{ date: '2026-01-01', amount: -100 }]), null)
+  assert.equal(
+    xirr([
+      { date: '2026-01-01', amount: -100 },
+      { date: '2026-06-01', amount: 0 },
+    ]),
+    null,
+    '金额为 0 的流水不算数',
+  )
+})
+
+test('出金也计入 XIRR：中途取走的钱是拿回来的回报', () => {
+  const withdrawn = computeReturns({
+    cashFlows: [
+      cash({ type: 'DEPOSIT', amount: 100_000, date: '2025-07-26' }),
+      cash({ type: 'WITHDRAW', amount: 60_000, date: '2026-01-26' }),
+    ],
+    endingValue: 60_000,
+    asOf: AS_OF,
+  })
+  // 投 10 万，半年后拿回 6 万，期末还剩 6 万 → 总共回来 12 万，是赚的
+  assert.ok(withdrawn.xirr !== null && withdrawn.xirr > 0, `期望正收益，实际 ${withdrawn.xirr}`)
+  close(withdrawn.netContribution, 40_000)
+})
+
+test('TWR 暂时恒为 null（依赖每日净值序列，ROADMAP #6）', () => {
+  const r = computeReturns({
+    cashFlows: [cash({ type: 'DEPOSIT', amount: 1000, date: '2025-01-01' })],
+    endingValue: 1200,
+    asOf: AS_OF,
+  })
+  assert.equal(r.twr, null)
+})
+
+// ---------------------------------------------------------------------------
+// 现金进总资产
+// ---------------------------------------------------------------------------
+
+function quote(symbol: string, price: number): Quote {
+  return {
+    symbol,
+    price,
+    prevClose: price,
+    marketTime: null,
+    fetchedAt: '2026-07-26T10:00:00.000Z',
+    source: 'test',
+    isManual: false,
+    manualSetAt: null,
+    stale: false,
+  }
+}
+
+test('总资产 = 持仓市值 + 现金余额，各平台分别算', () => {
+  const transactions = [
+    tx({ type: 'BUY', quantity: 10, price: 100, platformId: 1 }),
+    tx({ type: 'BUY', quantity: 5, price: 100, platformId: 2 }),
+  ]
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map([['AAPL', quote('AAPL', 120)]]),
+    platformNames: new Map([[1, '富途'], [2, '老虎']]),
+    instrumentNames: new Map(),
+    cash: computeCashLedger(transactions, [
+      cash({ type: 'DEPOSIT', amount: 2000, platformId: 1 }),
+      cash({ type: 'DEPOSIT', amount: 1000, platformId: 2 }),
+    ]),
+  })
+
+  close(result.summary.marketValue, 1800) // 15 股 × 120
+  close(result.summary.cashBalance, 1500) // 入金 3000 − 买入 1500
+  close(result.summary.totalAssets, 3300)
+  assert.equal(result.summary.cashTracked, true)
+
+  const futu = result.platforms.find((p) => p.platformName === '富途')!
+  close(futu.marketValue, 1200)
+  close(futu.cashBalance, 1000) // 2000 − 10×100
+  close(futu.totalAssets, 2200)
+})
+
+/*
+ * 这条是给「现金未录入」这个默认状态兜底的。
+ *
+ * 没录过现金流水时，账本余额是 −买入 + 卖出 + 分红，对只买不卖的人就是一个
+ * 大负数——但那不代表账上真欠着钱，只代表我们不知道他往里转了多少。
+ * 一旦把它加进总资产，首页最大的那个数字会从「总市值」塌成「浮动盈亏」。
+ * 所以 tracked = false 时整个账本按不存在处理。
+ */
+test('没录过现金流水时，买卖净额不能被当成现金计入总资产', () => {
+  const transactions = [tx({ type: 'BUY', quantity: 10, price: 100 })]
+  const led = computeCashLedger(transactions, [])
+  close(led.balance, -1000, 0.005, '账本本身照实算：买入 1000 就是 −1000')
+  assert.equal(led.tracked, false)
+
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map([['AAPL', quote('AAPL', 120)]]),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+    cash: led,
+  })
+
+  close(result.summary.marketValue, 1200)
+  close(result.summary.cashBalance, 0, 0.005, '未录入时现金按 0 处理，不是 −1000')
+  close(result.summary.totalAssets, 1200, 0.005, '总资产不能被买卖净额压低')
+  assert.equal(result.summary.cashTracked, false, '前端据此决定是否展示「持仓 + 现金」')
+  const futu = result.platforms.find((p) => p.platformName === '富途')!
+  close(futu.cashBalance, 0)
+  close(futu.totalAssets, 1200)
+})
+
+test('只有现金、没有持仓的平台也要出现在分布里', () => {
+  const result = aggregate({
+    lots: [],
+    quotes: new Map(),
+    platformNames: new Map([[1, '富途'], [2, '老虎']]),
+    instrumentNames: new Map(),
+    cash: computeCashLedger([], [cash({ type: 'DEPOSIT', amount: 5000, platformId: 2 })]),
+  })
+
+  const tiger = result.platforms.find((p) => p.platformName === '老虎')
+  assert.ok(tiger, '钱转进去了但还没买东西，这个平台不能从页面上消失')
+  close(tiger.cashBalance, 5000)
+  close(tiger.totalAssets, 5000)
+  close(result.summary.totalAssets, 5000)
+})
