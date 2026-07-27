@@ -14,11 +14,31 @@
  * 所以这里接管信号，退出时对子进程树做一次强制清理。
  */
 import { spawn, spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const isWin = process.platform === 'win32'
+
+/**
+ * --demo 切到演示库。用参数而不是在 npm script 里写 `PORTFOLIO_DB=... node`：
+ * 那个前缀语法是 POSIX shell 的，Windows 上 npm 走 cmd.exe，会把整串当成命令名。
+ * 加一个 cross-env 依赖也能解决，但为一个环境变量引一个包不值当。
+ */
+const useDemo = process.argv.includes('--demo')
+const demoDb = path.join(root, 'data', 'demo.db')
+
+if (useDemo && !existsSync(demoDb)) {
+  console.error(`演示库不存在：${path.relative(root, demoDb)}`)
+  console.error(`先运行 npm run seed:demo 生成。`)
+  process.exit(1)
+}
+
+// 演示库和真实库长得一模一样，跑起来才发现搞错了会很浪费时间——开头就说清楚
+if (useDemo) {
+  console.log(`\n  ▸ 演示数据模式  data/demo.db（真实持仓不受影响）\n`)
+}
 
 // 直接跑 concurrently 的 JS 入口，不走 node_modules/.bin 的 .cmd 包装。
 // 那个包装在 Windows 上是个两难：.cmd 必须经 shell 才能启动（Node 18+ 的限制），
@@ -52,7 +72,9 @@ function withLocalBin() {
   const dir = path.join(root, 'node_modules', '.bin')
   // Windows 的环境变量名不区分大小写，实际拿到的可能是 Path 而不是 PATH
   const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
-  return { ...process.env, [key]: `${dir}${path.delimiter}${process.env[key] ?? ''}` }
+  const env = { ...process.env, [key]: `${dir}${path.delimiter}${process.env[key] ?? ''}` }
+  if (useDemo) env.PORTFOLIO_DB = demoDb
+  return env
 }
 
 let cleaned = false
