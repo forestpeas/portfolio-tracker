@@ -5,3 +5,8 @@ data/
 .DS_Store
 .env
 .vscode/
+
+# impeccable：截图是做视觉验证时的一次性产物，检测器缓存按会话重建。
+# 同目录下的 critique 报告与配置要跟踪，所以只忽略这两项。
+.impeccable/shots/
+.impeccable/hook.cache.json

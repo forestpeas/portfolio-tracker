@@ -7,7 +7,7 @@ import { Modal } from '../components/Modal'
 import { IconPencil, IconPlus, IconTrash } from '../components/icons'
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
 import type { Platform, PortfolioResponse } from '../types'
-import { formatMoney, pnlClass } from '../utils/format'
+import { dividendClass, formatMoney, pnlClass } from '../utils/format'
 
 interface EditState {
   id: number | null
@@ -121,7 +121,7 @@ export function Platforms() {
                     <td className={`tnum ${pnlClass(s?.realizedPnl)}`}>
                       {formatMoney(s?.realizedPnl ?? 0, { sign: true })}
                     </td>
-                    <td className={`tnum ${pnlClass(s?.dividendIncome)}`}>
+                    <td className={`tnum ${dividendClass(s?.dividendIncome)}`}>
                       {formatMoney(s?.dividendIncome ?? 0, { sign: true })}
                     </td>
                     <td>

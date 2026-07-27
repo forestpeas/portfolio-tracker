@@ -3,7 +3,40 @@
  * 新增颜色时不要直接写死色值，先在这里加一个 token 并补上两套主题的值，
  * 否则换到另一套主题就会瞎掉。
  *
- * 红色在本项目里同时表示「涨」和「错误」，所以 --up 系列的 token 两处共用。
+ * === 语义分三组，不要再合用 ===
+ *
+ * 1. 方向性（--up / --down）：浮动盈亏、已实现盈亏、涨跌幅、统计卡色带。
+ *    将来提供「绿涨红跌」配置项时，只有这一组翻转。
+ * 2. 危险操作（--danger）：删除按钮、确认弹窗的实心按钮。永不翻转。
+ * 3. 错误态（--error）：错误提示条的文字、底色、描边。永不翻转。
+ *
+ * 三组当前取同一个红，但那是巧合不是关系。翻转配色时只改第 1 组。
+ *
+ * === 蓝（--accent）只表示分红，外加焦点 ===
+ *
+ * 这个界面里颜色是稀缺资源：红绿被涨跌占死，橙被行情过期占着。蓝曾经同时兼任
+ * 品牌、可交互、分红、纯数量四份工，其中「纯数量」（两处进度条）占掉了全页
+ * 73% 的蓝色面积却不携带任何语义——同一行里 +$38.25 是蓝的（分红），
+ * 右边的占比条也是蓝的（35.96%），一个色相两个不相干的含义。
+ *
+ * 现在蓝只剩三个落点：
+ *   - 分红（--accent-text / --tint-accent）。总回报 = 浮动 + 已实现 + 分红，
+ *     前两项归红绿，第三项归蓝，三项在颜色上自洽。分红没有涨跌方向，
+ *     所以它也天然免疫「绿涨红跌」开关。
+ *   - 焦点（--ring、:focus-visible 描边、.skip-link）。焦点是系统级信号，
+ *     只在键盘导航时出现，不与内容争夺注意力。
+ *   - 品牌标识（.topbar__logo）。它在顶栏，不落在数据区。
+ *
+ * 不要再往别处加蓝。要表达「可点」用 --line-hint 或 hover 态，
+ * 要表达「大小」用 --bar，要表达「主操作」用 --solid。
+ *
+ * === 每个语义色有两档，不能互换 ===
+ *
+ * --x       填充档：实心按钮底色、色带、进度条填充。够暗/够饱和，白字或深字压得住。
+ * --x-text  文字档：当这个颜色本身是文字时用。比填充档亮/暗一档，
+ *           因为它要在「hover 行 + 自身 tint」这种叠了两层的表面上仍然 ≥4.5:1。
+ *
+ * 直接把 --up 当文字色用会在 hover 行上掉到 4.1:1。已实测，别省这一档。
  */
 
 /* 夜间（默认）。没有 data-theme 属性时也走这套，避免 JS 被禁用时无样式。 */
@@ -21,30 +54,58 @@
   --border: #232833;
   --border-strong: #333b49;
   --text: #e8ebf0;
-  --text-dim: #9aa4b4;
-  /* 最浅一档也要 ≥4.5:1，它承载的是股票全称、备注这类真实内容而非装饰 */
-  --text-faint: #828da0;
+  --text-dim: #a3adbc;
+  /* 最浅一档也要 ≥4.5:1，它承载的是股票全称、备注这类真实内容而非装饰。
+   * 实测最差表面 --bg-active 上 4.95:1。 */
+  --text-faint: #8d97a8;
+  /* 非文字的提示线（可编辑数字的虚线下划线），要求 ≥3:1 */
+  --line-hint: #6e7889;
 
+  /* 填充档 */
   --accent: #4c8dff;
-  --accent-hover: #3d7ae8;
-  --accent-fg: #fff;
-
+  /* 蓝底上用深色前景：#fff 只有 3.20:1，深色 6.08:1。
+   * 现在只剩 .skip-link 一个消费者——蓝不再做主按钮，见文件头。 */
+  --accent-fg: #0b0d11;
   --up: #f6465d;
-  --up-hover: #e03a50;
   --down: #2ebd85;
   --warn: #f0b429;
+  --danger: #f6465d;
+  --danger-hover: #ff6b80;
+  /* 同理，红底上 #fff 只有 3.53:1 */
+  --danger-fg: #0b0d11;
+
+  /* 主操作实心底。用中性高对比而不是 --accent：主按钮的职责是「这是这一页
+   * 最该点的东西」，那是层级，不是语义。让它走亮度而非色相，蓝就腾出来专给分红。
+   * 深色主题里浅底深字 16.27:1，比原来的蓝底 6.08:1 更清楚。 */
+  --solid: #e8ebf0;
+  --solid-hover: #ffffff;
+  --solid-fg: #0b0d11;
+
+  /* 进度条填充。它只报「这根比那根长」，不携带语义，不该占用颜色预算。
+   * 取 --text-faint 同值：在轨道 --bg-active 上 4.95:1，比原来的蓝还高。 */
+  --bar: #8d97a8;
+  --bar-track: #232935;
+
+  /* 文字档 */
+  --accent-text: #7cadff;
+  --up-text: #ff7c8e;
+  --down-text: #43d69b;
+  --warn-text: #f5c85a;
+  --danger-text: #ff7c8e;
+  --error-text: #ff8fa2;
 
   /* 半透明底色：标签、提示条、危险按钮 hover */
-  --tint-accent: rgba(76, 141, 255, 0.15);
-  --tint-up: rgba(246, 70, 93, 0.14);
-  --tint-down: rgba(46, 189, 133, 0.15);
-  --tint-warn: rgba(240, 180, 41, 0.14);
+  --tint-accent: rgba(76, 141, 255, 0.13);
+  --tint-up: rgba(246, 70, 93, 0.1);
+  --tint-down: rgba(46, 189, 133, 0.13);
+  --tint-warn: rgba(240, 180, 41, 0.13);
+  --tint-danger: rgba(246, 70, 93, 0.1);
+  --tint-error: rgba(246, 70, 93, 0.14);
   --tint-up-border: rgba(246, 70, 93, 0.35);
   --tint-down-border: rgba(46, 189, 133, 0.35);
   --tint-warn-border: rgba(240, 180, 41, 0.3);
   --tint-accent-border: rgba(76, 141, 255, 0.35);
-  /* 错误文字单独一档：--up 在提示条底色上对比度不够 */
-  --text-error: #ff8095;
+  --tint-error-border: rgba(246, 70, 93, 0.35);
 
   --subrow-bg: rgba(0, 0, 0, 0.22);
   --overlay: rgba(0, 0, 0, 0.66);
@@ -52,8 +113,10 @@
   /* 焦点环，键盘导航时才出现 */
   --ring: rgba(76, 141, 255, 0.45);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.35);
+  /* 深色主题里 1px 边框才是分层的主力，阴影只负责弹层的「浮起来」。
+   * 卡片级阴影在 #0b0d11 上肉眼不可见，所以直接置空，不为看不见的东西付出渲染。 */
+  --shadow-sm: none;
+  --shadow-md: 0 4px 12px -2px rgba(0, 0, 0, 0.5);
   --shadow-pop: 0 16px 48px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.04);
 
   /* 骨架屏扫光 */
@@ -76,35 +139,55 @@
   --border: #e5e9ef;
   --border-strong: #cbd2dd;
   --text: #10141a;
-  --text-dim: #566072;
-  --text-faint: #68717f;
+  --text-dim: #4d5663;
+  --text-faint: #5f6875;
+  --line-hint: #7e8898;
 
+  /* 填充档：白天主题下底色够暗，白字压得住 */
   --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-fg: #fff;
-
-  /* 涨跌色压暗，白底上才有足够对比度 */
-  --up: #d42a45;
-  --up-hover: #b91f38;
-  /* 绿色在白底上天然偏亮，压到 #067a57 才够 4.5:1（原 #0d9268 只有 3.94） */
+  --accent-fg: #ffffff;
+  --up: #c11f38;
   --down: #067a57;
-  --warn: #a16207;
+  --warn: #8a5206;
+  --danger: #c11f38;
+  --danger-hover: #a3132b;
+  --danger-fg: #ffffff;
 
-  --tint-accent: rgba(37, 99, 235, 0.09);
-  --tint-up: rgba(212, 42, 69, 0.08);
-  --tint-down: rgba(6, 122, 87, 0.1);
-  --tint-warn: rgba(161, 98, 7, 0.1);
-  --tint-up-border: rgba(212, 42, 69, 0.28);
+  /* 白天主题下反过来：深底白字 18.47:1。同样不带色相。 */
+  --solid: #10141a;
+  --solid-hover: #2a323d;
+  --solid-fg: #ffffff;
+
+  /* 白天主题下轨道是浅灰，填充要够暗才分得开：#5f6875 on #e7ecf3 = 4.75:1 */
+  --bar: #5f6875;
+  --bar-track: #e7ecf3;
+
+  /* 文字档：白天主题下文字要比填充档更暗 */
+  --accent-text: #1d51c4;
+  --up-text: #a81730;
+  --down-text: #046246;
+  --warn-text: #734405;
+  --danger-text: #a81730;
+  --error-text: #9b1228;
+
+  --tint-accent: rgba(37, 99, 235, 0.08);
+  --tint-up: rgba(193, 31, 56, 0.07);
+  --tint-down: rgba(6, 122, 87, 0.09);
+  --tint-warn: rgba(138, 82, 6, 0.1);
+  --tint-danger: rgba(193, 31, 56, 0.07);
+  --tint-error: rgba(193, 31, 56, 0.1);
+  --tint-up-border: rgba(193, 31, 56, 0.28);
   --tint-down-border: rgba(6, 122, 87, 0.28);
-  --tint-warn-border: rgba(161, 98, 7, 0.26);
+  --tint-warn-border: rgba(138, 82, 6, 0.26);
   --tint-accent-border: rgba(37, 99, 235, 0.26);
-  --text-error: #b3162c;
+  --tint-error-border: rgba(193, 31, 56, 0.28);
 
   --subrow-bg: rgba(16, 20, 26, 0.022);
   --overlay: rgba(16, 20, 26, 0.32);
 
   --ring: rgba(37, 99, 235, 0.35);
 
+  /* 白天主题下阴影才真的可见，用它托住卡片 */
   --shadow-sm: 0 1px 2px rgba(16, 20, 26, 0.05);
   --shadow-md: 0 1px 3px rgba(16, 20, 26, 0.07), 0 4px 12px -4px rgba(16, 20, 26, 0.06);
   --shadow-pop: 0 16px 48px -12px rgba(16, 20, 26, 0.22), 0 0 0 1px rgba(16, 20, 26, 0.04);
@@ -116,9 +199,37 @@
 }
 
 :root {
-  --radius-lg: 14px;
+  /* 间距刻度：4 的倍数，外加 2 和 6 两个补位。
+   * 只用这些值。以前散落着 5/7/9/11/13/15/18/22/26 这类一次性数字，
+   * 结果是每个区块的节奏都对不上。 */
+  --s-1: 2px;
+  --s-2: 4px;
+  --s-3: 6px;
+  --s-4: 8px;
+  --s-5: 12px;
+  --s-6: 16px;
+  --s-7: 20px;
+  --s-8: 24px;
+  --s-9: 32px;
+  --s-10: 40px;
+  --s-11: 56px;
+
+  /* 圆角刻度，同理。以前 2/3/4/5/6/7/10/14 混用。 */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
   --radius: 10px;
-  --radius-sm: 7px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* 字号刻度。中文没有小写字母，靠字号和字重拉层级，不靠字距。 */
+  --t-micro: 11px;
+  --t-small: 12px;
+  --t-body: 13px;
+  --t-base: 14px;
+  --t-lead: 15px;
+  --t-title: 19px;
+  --t-metric: 24px;
+  --t-hero: 34px;
 
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
     'Microsoft YaHei', system-ui, sans-serif;
@@ -127,7 +238,7 @@
     'Liberation Mono', monospace;
 
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--t-base);
   line-height: 1.5;
   color: var(--text);
   background: var(--bg);
@@ -211,9 +322,26 @@ a:focus-visible {
   letter-spacing: -0.01em;
 }
 
-.pnl-up { color: var(--up); }
-.pnl-down { color: var(--down); }
+/* 方向性配色。这三个类只表示涨跌，不要拿去做删除按钮或错误提示——
+ * 那两者有自己的 --danger / --error，切换成绿涨红跌时不该跟着翻。 */
+.pnl-up { color: var(--up-text); }
+.pnl-down { color: var(--down-text); }
 .pnl-flat { color: var(--text-dim); }
+
+/* 分红：没有涨跌方向，用强调色。涂红绿会被读成「赚了/亏了」。 */
+.pnl-dividend { color: var(--accent-text); }
+
+/* 涨跌不能只靠颜色表达——色觉障碍用户读不出方向，
+ * 而且配色可切换之后颜色本身就不承载绝对语义了。
+ * 数字自带 +/− 号，这里给个额外的方向记号。 */
+.dir::before {
+  font-family: var(--font-sans);
+  font-size: 0.85em;
+  margin-right: 0.15em;
+}
+
+.pnl-up.dir::before { content: '▲'; }
+.pnl-down.dir::before { content: '▼'; }
 
 .icon {
   display: block;
@@ -230,8 +358,8 @@ a:focus-visible {
 .topbar {
   display: flex;
   align-items: center;
-  gap: 20px;
-  padding: 0 20px;
+  gap: var(--s-7);
+  padding: 0 var(--s-7);
   height: 54px;
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
@@ -245,10 +373,9 @@ a:focus-visible {
 .topbar__brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s-4);
   font-weight: 600;
-  font-size: 14px;
-  letter-spacing: 0.01em;
+  font-size: var(--t-base);
   white-space: nowrap;
 }
 
@@ -258,15 +385,15 @@ a:focus-visible {
   justify-content: center;
   width: 26px;
   height: 26px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: var(--tint-accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* 分段控件式导航：底色托住整组，选中项浮起来 */
 .topbar__nav {
   display: flex;
-  gap: 2px;
+  gap: var(--s-1);
   padding: 3px;
   background: var(--bg-sunken);
   border: 1px solid var(--border);
@@ -274,11 +401,11 @@ a:focus-visible {
 }
 
 .topbar__link {
-  padding: 5px 13px;
+  padding: var(--s-2) var(--s-5);
   border-radius: var(--radius-sm);
   color: var(--text-dim);
   text-decoration: none;
-  font-size: 13px;
+  font-size: var(--t-body);
   white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
@@ -309,7 +436,7 @@ a:focus-visible {
 
 .page {
   flex: 1;
-  padding: 24px 20px 56px;
+  padding: var(--s-8) var(--s-7) var(--s-11);
   max-width: 1440px;
   width: 100%;
   margin: 0 auto;
@@ -318,41 +445,41 @@ a:focus-visible {
 .page__header {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 18px;
+  gap: var(--s-5);
+  margin-bottom: var(--s-7);
   flex-wrap: wrap;
 }
 
+/* 中文标题不加负字距——汉字是方块字，收紧只会让笔画粘在一起。
+ * 层级靠字号和字重拉开。 */
 .page__title {
-  font-size: 19px;
+  font-size: var(--t-title);
   font-weight: 620;
-  letter-spacing: -0.015em;
   margin: 0;
 }
 
 .page__subtitle {
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--t-small);
   /* 与标题基线对齐，靠左边一条细分隔线区分层级 */
-  padding-left: 12px;
+  padding-left: var(--s-5);
   border-left: 1px solid var(--border);
 }
 
-/* 区块小标题：表格上方那一行 */
+/* 区块小标题：表格上方那一行。
+ * 不用 uppercase——中文没有大小写，那条规则只会让「持仓明细」被撑开字距。 */
 .section-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: var(--s-5);
+  margin-bottom: var(--s-5);
   min-height: 28px;
 }
 
 .section-head__title {
-  font-size: 12px;
+  font-size: var(--t-body);
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-faint);
+  color: var(--text-dim);
   margin: 0;
 }
 
@@ -361,92 +488,255 @@ a:focus-visible {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 16px;
+  padding: var(--s-6);
   box-shadow: var(--shadow-sm);
 }
 
 .card__title {
-  font-size: 12px;
+  font-size: var(--t-body);
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-  margin: 0 0 14px;
+  color: var(--text-dim);
+  margin: 0 0 var(--s-6);
 }
 
-/* --- 概览指标 --- */
-.stat-grid {
+/* --- 概览指标 ---
+ *
+ * 这一块以前是 7 张一模一样的卡片。问题有两个：
+ *
+ * 1. minmax(190px) 在 1440px 下只排得下 6 轨，第 7 张「总回报」被挤到第二行独自一张，
+ *    也就是最重要的数字拿到了最差的位置。
+ * 2. 产品的核心主张是「总回报 = 浮动 + 已实现 + 分红」这个等式，
+ *    而等式本身只以 12px 灰字出现在第 7 张卡的角落里。7 张等权的卡片说的是
+ *    「这里有 7 个互不相干的数」，恰好把要讲的关系抹掉了。
+ *
+ * 现在是一块面板、两个区：左边「我有多少钱」，右边「赚了多少、从哪儿赚的」。
+ * 等式用真正的等式排版，加号是布局的一部分而不是文案里的字符。
+ */
+.overview {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 12px;
-  margin-bottom: 22px;
-}
-
-.stat {
-  position: relative;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 14px 16px 15px;
   box-shadow: var(--shadow-sm);
+  margin-bottom: var(--s-6);
   overflow: hidden;
 }
 
-/* 左上角一条竖色带，用颜色区分指标性质，比纯文字更快扫读 */
-.stat::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 12px;
-  bottom: 12px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--border-strong);
+.overview__value {
+  padding: var(--s-7) var(--s-7) var(--s-6);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
 }
 
-.stat--accent::before { background: var(--accent); }
-.stat--up::before { background: var(--up); }
-.stat--down::before { background: var(--down); }
-
-.stat__label {
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+.overview__label {
+  font-size: var(--t-small);
   color: var(--text-faint);
-  margin-bottom: 7px;
 }
 
-.stat__value {
-  font-size: 24px;
-  font-weight: 620;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
+/* 总市值：全页最大的数字，其余一切都是它的注解 */
+.overview__market {
+  font-size: var(--t-hero);
+  font-weight: 640;
+  line-height: 1.1;
+  /* 拉丁数字可以收紧，中文标签不行——所以负字距只加在数字上 */
+  letter-spacing: -0.025em;
 }
 
-.stat__sub {
-  font-size: 12px;
-  margin-top: 6px;
-  color: var(--text-dim);
+.overview__meta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+  margin-top: var(--s-2);
+  font-size: var(--t-small);
+  color: var(--text-dim);
 }
 
-/* 涨跌幅小胶囊，跟在金额下面 */
+.overview__cost {
+  margin-top: auto;
+  padding-top: var(--s-5);
+  font-size: var(--t-small);
+  color: var(--text-faint);
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+}
+
+.overview__cost strong {
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+/* --- 右区：总回报等式 --- */
+.returns {
+  padding: var(--s-7);
+  display: flex;
+  flex-direction: column;
+  /* 20px 而不是 12px：三项去掉外框后，原本由框内 padding 撑出的
+   * 那段呼吸没了，得由这里补回来，否则标签会贴着总回报。 */
+  gap: var(--s-7);
+  min-width: 0;
+}
+
+.returns__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-5);
+  flex-wrap: wrap;
+}
+
+.returns__total {
+  font-size: var(--t-metric);
+  font-weight: 640;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+/* 等式本体。三项是面板内的排版列，不是三张卡片——
+ * 外面的 .overview 已经是一张卡了，再套一层就是卡中卡，
+ * 而且加号被关在两个盒子的缝里，连接的是容器边缘而不是两个数。
+ * 去掉底色与描边后，加号落在数值基线上，A + B + C 才读得成一个等式。
+ * 分隔改由列距承担：项内行距 2px，项间距 24px，差一个数量级就够分组了。
+ *
+ * 三行（标签 / 数值 / 副标签）由 subgrid 对齐，所以加号只要落在第 2 行，
+ * 就自动和三个数值同基线——不靠估算标签行高去 padding 出来。 */
+.returns__eq {
+  display: grid;
+  /* auto 而不是 minmax(0, auto)：轨道不允许缩到内容以下。
+   * 用 minmax(0, …) 时数值会溢出自己的轨道压到运算符上，
+   * 读成「$…012.34+」——运算符黏进了数字，且被 .overview 的
+   * overflow:hidden 静默吞掉，屏幕上只剩一个错的字符串。
+   * 561px 下单项到 $123,456,789 仍有 16px 余量，到十亿级才触发，
+   * 真实数据够不到；但静默重叠不能留，所以宁可横向滚动（见 .returns）。 */
+  grid-template-columns: repeat(5, auto);
+  grid-template-rows: auto auto auto;
+  justify-content: start;
+  /* 16px 列距 + 运算符自带的左右各 6px = 数与数之间 28px。
+   * 相邻两项的实际间隔要比项内的 2px 行距大一个数量级，分组才成立。 */
+  column-gap: var(--s-6);
+  row-gap: var(--s-1);
+  /* 极端数字下横向滚动，而不是让数字与运算符重叠。
+   * 正常数据从不触发，所以平时看不到滚动条。 */
+  overflow-x: auto;
+}
+
+/* 这里曾经有一条左侧色条：浮动=--up、已实现=--down、分红=--accent。
+ * 移除了，因为它借方向色去表达分类，两件事互相矛盾：
+ *
+ * 1. --up/--down 的语义是「涨/跌」，不是「第一项/第二项」。已实现盈亏为正时，
+ *    数字是红的 ▲，紧挨着的色条却是绿的——同一个数据点上两个相反的信号。
+ * 2. 「绿涨红跌」配置项一旦上线，第 1 组方向色会整体翻转，
+ *    于是这三条分类标识也会跟着换色。会翻转的分类标识不是标识。
+ * 3. 这一格的性质已经由标签（「已实现盈亏」）和副标签（「卖出结算」）说清楚了，
+ *    色条没有增加任何信息，只是在消耗颜色预算。
+ *
+ * 这个界面里颜色是稀缺资源：红绿被涨跌占着，蓝被可操作元素和分红占着。
+ * 不承载信息的颜色要让位，剩下的颜色才读得准。要区分这三项请用文字或排版。
+ *
+ * 底色与描边随后也一并去掉了，理由见 .returns__eq。 */
+.returns__part {
+  display: grid;
+  grid-row: 1 / -1;
+  grid-template-rows: subgrid;
+  row-gap: var(--s-1);
+  /* 不设 min-width: 0 —— grid item 默认 min-width: auto，
+   * 正是它让轨道不缩到内容以下。设成 0 会允许数值溢出轨道压到运算符上。 */
+}
+
+.returns__part-label {
+  font-size: var(--t-micro);
+  color: var(--text-faint);
+}
+
+.returns__part-value {
+  font-size: var(--t-lead);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.returns__part-sub {
+  font-size: var(--t-micro);
+  color: var(--text-faint);
+}
+
+/* 加号：等式的连接符，不是装饰。
+ * 放进第 2 行（数值行）跟三个数同基线；比数值淡一档、细一档，
+ * 让它读成运算符而不是第四个数。
+ *
+ * 左右各留 6px 不可压缩的内边距：column-gap 在空间不足时会被挤掉，
+ * 一旦挤到 0，加号就贴上前一个数的末位，读成「…012.34+」。
+ * padding 不参与压缩，所以运算符两侧永远分得开。 */
+.returns__op {
+  grid-row: 2;
+  align-self: baseline;
+  font-size: var(--t-base);
+  font-weight: 400;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  padding: 0 var(--s-3);
+}
+
+/* 窄屏：两区上下堆叠，右边的分隔线改到上边 */
+@media (max-width: 900px) {
+  .overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .overview__value {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .overview__cost {
+    margin-top: var(--s-4);
+  }
+}
+
+/* 更窄：等式竖排成两列——左边一条窄的运算符列，右边是三项本身。
+ *
+ * 运算符不能留在文字列里：副标签「+59.18%」本身以 + 开头，
+ * 竖排后它的正下方就是运算符 +，两个同形字符上下相邻、含义却不同。
+ * 挪进独立的左列后，运算符再也不会被读成某个数的符号位，
+ * 同时那一列本身就说明了「下面这几项是加上去的」。 */
+@media (max-width: 560px) {
+  .returns__eq {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: none;
+    column-gap: var(--s-5);
+    row-gap: var(--s-6);
+  }
+  .returns__part {
+    grid-column: 2;
+    grid-row: auto;
+    grid-template-rows: auto auto auto;
+  }
+  .returns__op {
+    grid-column: 1;
+    grid-row: auto;
+    /* 竖排时它连接的是上下两个三行块，对整块居中而不是对某一行 */
+    align-self: center;
+    /* 横排那份左右 padding 是为了防止贴上前一个数；
+     * 这里运算符独占一列，间隔由 column-gap 保证，padding 只会把它推偏 */
+    padding: 0;
+  }
+}
+
+/* 涨跌幅小胶囊 */
 .delta {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 11px;
+  padding: var(--s-1) var(--s-3);
+  border-radius: var(--radius-xs);
+  font-size: var(--t-micro);
   font-weight: 600;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-.delta--up { background: var(--tint-up); color: var(--up); }
-.delta--down { background: var(--tint-down); color: var(--down); }
+.delta--up { background: var(--tint-up); color: var(--up-text); }
+.delta--down { background: var(--tint-down); color: var(--down-text); }
 .delta--flat { background: var(--bg-hover); color: var(--text-dim); }
 
 /* --- 表格 --- */
@@ -481,16 +771,14 @@ table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: var(--t-body);
 }
 
 thead th {
   text-align: right;
-  padding: 9px 14px;
+  padding: var(--s-4) var(--s-6);
   font-weight: 500;
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: var(--t-small);
   color: var(--text-faint);
   border-bottom: 1px solid var(--border);
   background: var(--bg-sunken);
@@ -504,7 +792,7 @@ tbody td:first-child {
 
 tbody td {
   text-align: right;
-  padding: 11px 14px;
+  padding: var(--s-5) var(--s-6);
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
   vertical-align: middle;
@@ -536,9 +824,9 @@ tbody tr.expanded > td {
 tbody tr.subrow td {
   background: var(--subrow-bg);
   color: var(--text-dim);
-  font-size: 12px;
-  padding-top: 8px;
-  padding-bottom: 8px;
+  font-size: var(--t-small);
+  padding-top: var(--s-4);
+  padding-bottom: var(--s-4);
   border-bottom-color: transparent;
 }
 
@@ -547,7 +835,7 @@ tbody tr.subrow--last td {
 }
 
 tbody tr.subrow td:first-child {
-  padding-left: 38px;
+  padding-left: var(--s-10);
   position: relative;
 }
 
@@ -555,7 +843,7 @@ tbody tr.subrow td:first-child {
 tbody tr.subrow td:first-child::before {
   content: '';
   position: absolute;
-  left: 22px;
+  left: var(--s-8);
   top: 0;
   bottom: 0;
   width: 1px;
@@ -569,7 +857,7 @@ tbody tr.subrow--last td:first-child::before {
 .symbol-cell {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s-4);
 }
 
 .row-chevron {
@@ -590,15 +878,14 @@ tbody tr.subrow--last td:first-child::before {
 
 .symbol-cell__ticker {
   font-weight: 600;
-  letter-spacing: 0.02em;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s-3);
   flex-wrap: wrap;
 }
 
 .symbol-cell__name {
-  font-size: 11px;
+  font-size: var(--t-micro);
   color: var(--text-faint);
   max-width: 220px;
   overflow: hidden;
@@ -606,19 +893,23 @@ tbody tr.subrow--last td:first-child::before {
   white-space: nowrap;
 }
 
-/* 表格里的次要行（占比、涨跌幅） */
+/* 表格里的次要行（占比、涨跌幅）。
+ * 不用 opacity——它会把颜色乘穿到底色上，实测六种表面组合里五种掉到 4:1 以下。
+ * 直接指定一个已验证过的颜色。 */
 .cell-sub {
-  font-size: 11px;
-  margin-top: 2px;
-  opacity: 0.8;
+  font-size: var(--t-micro);
+  margin-top: var(--s-1);
+  color: var(--text-faint);
 }
 
-/* 占比：数字后面跟一条迷你进度条 */
+/* 占比：数字后面跟一条迷你进度条。
+ * 两条微条只有在起点对齐、满长一致时才可比，所以数字占固定宽度、
+ * 条固定 40px：整列的条会形成一条竖直基线，扫一眼就能比长短。 */
 .weight-cell {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--s-4);
 }
 
 .weight-cell__track {
@@ -626,23 +917,33 @@ tbody tr.subrow--last td:first-child::before {
   width: 40px;
   height: 4px;
   border-radius: 2px;
-  background: var(--bg-active);
+  background: var(--bar-track);
   overflow: hidden;
   flex: none;
 }
 
-/* display:block 不能省——这个 span 不是 flex item，行内元素上 width/height 都不生效 */
+/* display:block 不能省——这个 span 不是 flex item，行内元素上 width/height 都不生效。
+ * min-width 而不是在 JS 里 Math.max(2,…)：后者把 0.5% 和 5% 画成一样长，
+ * 直接谎报了比例。这里让极小值退化成一根发丝，其余严格按真实比例。 */
 .weight-cell__fill {
   display: block;
   height: 100%;
+  min-width: 1px;
   border-radius: 2px;
-  background: var(--accent);
+  background: var(--bar);
+}
+
+/* 数字定宽，条才能对齐成一列 */
+.weight-cell__pct {
+  flex: none;
+  min-width: 48px;
+  text-align: right;
 }
 
 /* --- 按钮 --- */
 button {
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--t-body);
   cursor: pointer;
 }
 
@@ -650,8 +951,8 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 7px 13px;
+  gap: var(--s-3);
+  padding: var(--s-4) var(--s-5);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
@@ -677,21 +978,24 @@ button {
   box-shadow: none;
 }
 
+/* 主操作。用中性高对比而不是蓝：它表达的是层级（这一页最该点的东西），
+ * 不是语义。蓝在这套界面里已经指定给分红了，见文件头。 */
 .btn--primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
+  background: var(--solid);
+  border-color: var(--solid);
+  color: var(--solid-fg);
 }
 
 .btn--primary:hover:not(:disabled),
 .btn--primary:active:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--solid-hover);
+  border-color: var(--solid-hover);
 }
 
-/* 文字型危险操作（表格行内的「删除」） */
+/* 文字型危险操作（表格行内的「删除」）。
+ * 用 --danger 而不是 --up：切换成绿涨红跌时删除按钮不该跟着变绿。 */
 .btn--danger {
-  color: var(--up);
+  color: var(--danger-text);
   border-color: transparent;
   background: transparent;
   box-shadow: none;
@@ -699,29 +1003,29 @@ button {
 
 .btn--danger:hover:not(:disabled),
 .btn--danger:active:not(:disabled) {
-  background: var(--tint-up);
+  background: var(--tint-danger);
   border-color: transparent;
-  color: var(--up);
+  color: var(--danger-text);
 }
 
 /* 实心危险按钮，只用在确认弹窗里 */
 .btn--danger-solid {
-  background: var(--up);
-  border-color: var(--up);
-  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--danger-fg);
 }
 
 .btn--danger-solid:hover:not(:disabled),
 .btn--danger-solid:active:not(:disabled) {
-  background: var(--up-hover);
-  border-color: var(--up-hover);
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
 }
 
 .btn--ghost {
   background: transparent;
   border-color: transparent;
   color: var(--text-dim);
-  padding: 5px 8px;
+  padding: var(--s-2) var(--s-4);
   box-shadow: none;
 }
 
@@ -733,9 +1037,9 @@ button {
 }
 
 .btn--sm {
-  padding: 4px 9px;
-  font-size: 12px;
-  gap: 5px;
+  padding: var(--s-2) var(--s-4);
+  font-size: var(--t-small);
+  gap: var(--s-2);
 }
 
 /* 只有图标的方形按钮 */
@@ -758,11 +1062,11 @@ button {
 /* 跳转链接：平时藏在视口外，键盘 Tab 到它才落回来 */
 .skip-link {
   position: absolute;
-  left: 12px;
+  left: var(--s-5);
   top: -60px;
   z-index: 100;
-  padding: 9px 14px;
-  font-size: 13px;
+  padding: var(--s-4) var(--s-6);
+  font-size: var(--t-body);
   font-weight: 500;
   color: var(--accent-fg);
   background: var(--accent);
@@ -773,7 +1077,7 @@ button {
 }
 
 .skip-link:focus {
-  top: 12px;
+  top: var(--s-5);
 }
 
 /* 只给读屏器的文本：不能用 display:none，那样会被无障碍树一并忽略 */
@@ -793,25 +1097,25 @@ button {
 .field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--s-2);
   min-width: 0;
 }
 
 .field__label {
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 500;
   color: var(--text-dim);
 }
 
 .field__hint {
-  font-size: 11px;
+  font-size: var(--t-micro);
   color: var(--text-faint);
   min-height: 15px;
   line-height: 1.35;
 }
 
 .field__hint--warn {
-  color: var(--warn);
+  color: var(--warn-text);
   font-weight: 500;
 }
 
@@ -819,8 +1123,8 @@ input,
 select,
 textarea {
   font-family: inherit;
-  font-size: 13px;
-  padding: 8px 11px;
+  font-size: var(--t-body);
+  padding: var(--s-4) var(--s-5);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-sunken);
@@ -888,7 +1192,7 @@ select {
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 14px;
+  gap: var(--s-6);
 }
 
 .form-grid--full {
@@ -897,11 +1201,11 @@ select {
 
 .toolbar {
   display: flex;
-  gap: 10px;
+  gap: var(--s-5);
   align-items: flex-end;
   flex-wrap: wrap;
-  margin-bottom: 14px;
-  padding: 12px 14px;
+  margin-bottom: var(--s-6);
+  padding: var(--s-5) var(--s-6);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -922,7 +1226,7 @@ select {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 8vh 20px 40px;
+  padding: 8vh var(--s-7) var(--s-10);
   z-index: 50;
   overflow-y: auto;
   animation: fade-in 0.15s ease;
@@ -957,27 +1261,26 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 15px 18px;
+  gap: var(--s-5);
+  padding: var(--s-6) var(--s-7);
   border-bottom: 1px solid var(--border);
 }
 
 .modal__title {
-  font-size: 15px;
+  font-size: var(--t-lead);
   font-weight: 600;
-  letter-spacing: -0.01em;
   margin: 0;
 }
 
 .modal__body {
-  padding: 18px;
+  padding: var(--s-7);
 }
 
 .modal__footer {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  padding: 14px 18px;
+  gap: var(--s-5);
+  padding: var(--s-6) var(--s-7);
   border-top: 1px solid var(--border);
   background: var(--bg-sunken);
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
@@ -986,7 +1289,7 @@ select {
 .confirm__message {
   margin: 0;
   color: var(--text-dim);
-  font-size: 13px;
+  font-size: var(--t-body);
   line-height: 1.6;
 }
 
@@ -999,12 +1302,12 @@ select {
 .alert {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
-  padding: 11px 13px;
+  gap: var(--s-4);
+  padding: var(--s-5) var(--s-5);
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: var(--t-body);
   line-height: 1.5;
-  margin-bottom: 14px;
+  margin-bottom: var(--s-6);
   border: 1px solid;
 }
 
@@ -1017,23 +1320,24 @@ select {
   min-width: 0;
 }
 
+/* 错误态用 --error，不跟涨跌配色走 */
 .alert--error {
-  background: var(--tint-up);
-  border-color: var(--tint-up-border);
-  color: var(--text-error);
+  background: var(--tint-error);
+  border-color: var(--tint-error-border);
+  color: var(--error-text);
 }
 
 .alert--warn {
   background: var(--tint-warn);
   border-color: var(--tint-warn-border);
-  color: var(--warn);
+  color: var(--warn-text);
 }
 
 .alert__link {
   color: inherit;
   font-weight: 600;
   text-underline-offset: 3px;
-  margin: 0 2px;
+  margin: 0 var(--s-1);
 }
 
 .alert__close {
@@ -1052,11 +1356,11 @@ select {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 52px 20px;
+  gap: var(--s-5);
+  padding: var(--s-11) var(--s-7);
   text-align: center;
   color: var(--text-faint);
-  font-size: 13px;
+  font-size: var(--t-body);
   line-height: 1.6;
 }
 
@@ -1065,30 +1369,35 @@ select {
 }
 
 .empty--compact {
-  padding: 24px 12px;
+  padding: var(--s-8) var(--s-5);
 }
 
 .tag {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 10px;
+  padding: var(--s-1) var(--s-3);
+  border-radius: var(--radius-xs);
+  font-size: var(--t-micro);
   font-weight: 600;
-  letter-spacing: 0.02em;
   line-height: 1.6;
   white-space: nowrap;
   vertical-align: middle;
+  /* 透明描边占位：有的标签描边有的不描（手动价 vs 已清仓），
+   * 不占位的话同一行里两种标签会差 2px 高。 */
+  border: 1px solid transparent;
 }
 
+/* 手动价：状态标记，不是分红，所以不能用蓝。用描边中性档与「已清仓」区分开——
+ * 两者会同时出现在一行上，一个实心一个描边才分得清。 */
 .tag--manual {
-  background: var(--tint-accent);
-  color: var(--accent);
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--border-strong);
 }
 
 .tag--stale {
   background: var(--tint-warn);
-  color: var(--warn);
+  color: var(--warn-text);
 }
 
 .tag--closed {
@@ -1096,30 +1405,32 @@ select {
   color: var(--text-faint);
 }
 
-/* 买卖方向：实心小胶囊，比纯色文字更好扫 */
+/* 买卖方向：实心小胶囊，比纯色文字更好扫。
+ * 注意这里用的是方向性配色——将来切换成绿涨红跌时，
+ * 买卖标签是否跟着翻转还没定，见 PRODUCT.md。 */
 .tag--buy {
   background: var(--tint-up);
-  color: var(--up);
+  color: var(--up-text);
   border: 1px solid var(--tint-up-border);
 }
 
 .tag--sell {
   background: var(--tint-down);
-  color: var(--down);
+  color: var(--down-text);
   border: 1px solid var(--tint-down-border);
 }
 
 /* 分红：既不是买也不是卖，用强调色区分，避免被当成方向性交易 */
 .tag--dividend {
   background: var(--tint-accent);
-  color: var(--accent);
+  color: var(--accent-text);
   border: 1px solid var(--tint-accent-border);
 }
 
 /* 数量输入框 + 右侧「填入」快捷按钮 */
 .input-with-action {
   display: flex;
-  gap: 6px;
+  gap: var(--s-3);
   align-items: center;
 }
 
@@ -1140,7 +1451,7 @@ select {
   max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12px;
+  font-size: var(--t-small);
 }
 
 /* 表单里的金额小结：把「本次支出/到手」从灰色提示提升为强调数字 */
@@ -1159,8 +1470,8 @@ select {
 .skeleton {
   display: inline-block;
   height: 1em;
-  min-width: 40px;
-  border-radius: 4px;
+  min-width: var(--s-10);
+  border-radius: var(--radius-xs);
   background: linear-gradient(
     90deg,
     var(--skeleton-base) 25%,
@@ -1182,20 +1493,26 @@ select {
   vertical-align: middle;
 }
 
+.skeleton--hero {
+  height: 36px;
+  width: 190px;
+  vertical-align: middle;
+}
+
 /* --- 平台占比条 --- */
 .bar-list {
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: var(--s-6);
 }
 
 .bar-row__head {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 10px;
-  font-size: 12px;
-  margin-bottom: 6px;
+  gap: var(--s-5);
+  font-size: var(--t-small);
+  margin-bottom: var(--s-3);
 }
 
 .bar-row__name {
@@ -1208,28 +1525,40 @@ select {
 .bar-row__value {
   color: var(--text-dim);
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--t-micro);
 }
 
 .bar-row__track {
   height: 6px;
   background: var(--bg-sunken);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   overflow: hidden;
 }
 
+/* 用 transform 而不是 width 做动画：width 每帧触发重排，transform 只走合成层。
+ * transform-origin 靠左，条才从左端长出来。 */
 .bar-row__fill {
   height: 100%;
-  background: var(--accent);
+  background: var(--bar);
   border-radius: 3px;
-  transition: width 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  transform-origin: left center;
+  transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bar-row__sub {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s-5);
+  margin-top: var(--s-3);
+  font-size: var(--t-micro);
+  color: var(--text-faint);
 }
 
 .dashboard-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 288px;
-  gap: 16px;
+  gap: var(--s-6);
   align-items: start;
 }
 
@@ -1241,21 +1570,30 @@ select {
 
 @media (max-width: 720px) {
   .topbar {
-    gap: 12px;
-    padding: 0 14px;
+    gap: var(--s-5);
+    padding: 0 var(--s-6);
   }
   /* 窄屏只留 logo，文字收起来给导航腾地方（logo 本身要保留） */
   .topbar__name {
     display: none;
   }
   .page {
-    padding: 18px 14px 44px;
+    padding: var(--s-7) var(--s-6) var(--s-10);
   }
   .form-grid {
     grid-template-columns: 1fr;
   }
   .toolbar .field {
     flex: 1;
+  }
+  .overview__value {
+    padding: var(--s-6);
+  }
+  .returns {
+    padding: var(--s-6);
+  }
+  .overview__market {
+    font-size: 28px;
   }
 }
 
@@ -1266,7 +1604,7 @@ select {
 
 .symbol-input__list {
   position: absolute;
-  top: calc(100% + 5px);
+  top: calc(100% + var(--s-2));
   left: 0;
   right: 0;
   background: var(--bg-elevated);
@@ -1276,35 +1614,39 @@ select {
   overflow-y: auto;
   z-index: 60;
   box-shadow: var(--shadow-pop);
-  padding: 4px;
+  padding: var(--s-2);
 }
 
 .symbol-input__item {
-  padding: 7px 9px;
+  padding: var(--s-3) var(--s-4);
   border-radius: var(--radius-sm);
   cursor: pointer;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: var(--s-5);
 }
 
+/* 键盘高亮的候选项。用中性 --bg-active 而不是蓝底：这里表达的是「光标在这」，
+ * 和分红没关系。左侧一条 2px 实心边把它与单纯的 hover 分开——
+ * 两者会交替出现（鼠标划过 + 方向键移动），只靠底色深浅分不清。 */
 .symbol-input__item--active {
-  background: var(--tint-accent);
+  background: var(--bg-active);
+  box-shadow: inset 2px 0 0 var(--text-dim);
 }
 
 .symbol-input__ticker {
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--t-body);
   font-family: var(--font-mono);
 }
 
 .symbol-input__item--active .symbol-input__ticker {
-  color: var(--accent);
+  color: var(--text);
 }
 
 .symbol-input__meta {
-  font-size: 11px;
+  font-size: var(--t-micro);
   color: var(--text-faint);
   text-align: right;
   overflow: hidden;
@@ -1315,19 +1657,21 @@ select {
 
 .price-edit {
   display: inline-flex;
-  gap: 4px;
+  gap: var(--s-2);
   align-items: center;
   justify-content: flex-end;
 }
 
 .price-edit input {
   width: 96px;
-  padding: 4px 8px;
-  font-size: 12px;
+  padding: var(--s-2) var(--s-4);
+  font-size: var(--t-small);
   text-align: right;
 }
 
-/* 可点击编辑的数字：平时只有一条虚线暗示，hover 才亮起来 */
+/* 可点击编辑的数字：平时只有一条虚线暗示，hover 才亮起来。
+ * 虚线用 --line-hint 而非 --border-strong——它是唯一承载「这里能点」的视觉信号，
+ * 属于非文本 UI 组件，得过 3:1；--border-strong 只有 1.5:1，等于没提示。 */
 .link-btn {
   background: none;
   border: none;
@@ -1336,18 +1680,21 @@ select {
   font: inherit;
   cursor: pointer;
   text-decoration: none;
-  border-bottom: 1px dashed var(--border-strong);
+  border-bottom: 1px dashed var(--line-hint);
   transition: color 0.12s, border-color 0.12s;
 }
 
+/* hover 时虚线转实线并提亮：用中性档而不是蓝——这里表达「可点」，不是分红。
+ * 虚→实的变化本身就是够强的信号，不需要再借一个色相。 */
 .link-btn:hover {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
+  color: var(--text);
+  border-bottom-style: solid;
+  border-bottom-color: var(--text);
 }
 
 .row-actions {
   display: flex;
-  gap: 2px;
+  gap: var(--s-1);
   justify-content: flex-end;
 }
 

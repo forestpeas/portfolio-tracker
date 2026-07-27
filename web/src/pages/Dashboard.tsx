@@ -13,6 +13,7 @@ import {
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
 import type { Holding } from '../types'
 import {
+  dividendClass,
   formatMoney,
   formatPct,
   formatPrice,
@@ -20,6 +21,12 @@ import {
   formatTime,
   pnlClass,
 } from '../utils/format'
+
+/** 涨跌胶囊的配色后缀 */
+function toneName(v: number | null | undefined): 'up' | 'down' | 'flat' {
+  if (v === null || v === undefined || !Number.isFinite(v) || v === 0) return 'flat'
+  return v > 0 ? 'up' : 'down'
+}
 
 export function Dashboard() {
   const { data, loading, error, reload, setError } = useAsyncData(() => api.getPortfolio())
@@ -107,56 +114,88 @@ export function Dashboard() {
         </div>
       )}
 
-      <div className="stat-grid">
-        <Stat
-          label="总市值"
-          value={formatMoney(summary?.marketValue)}
-          sub={`持有 ${summary?.holdingCount ?? 0} 只标的`}
-          accent="accent"
-          pending={pending}
-        />
-        <Stat
-          label="总成本"
-          value={formatMoney(summary?.costBasis)}
-          sub="当前持仓的买入成本"
-          pending={pending}
-        />
-        <Stat
-          label="浮动盈亏"
-          value={formatMoney(summary?.unrealizedPnl, { sign: true })}
-          tone={summary?.unrealizedPnl}
-          delta={formatPct(summary?.unrealizedPnlPct, { sign: true })}
-          pending={pending}
-        />
-        <Stat
-          label="今日盈亏"
-          value={formatMoney(summary?.dayChange, { sign: true })}
-          tone={summary?.dayChange}
-          delta={formatPct(summary?.dayChangePct, { sign: true })}
-          pending={pending}
-        />
-        <Stat
-          label="已实现盈亏"
-          value={formatMoney(summary?.realizedPnl, { sign: true })}
-          tone={summary?.realizedPnl}
-          sub="卖出结算，含已清仓标的"
-          pending={pending}
-        />
-        <Stat
-          label="累计分红"
-          value={formatMoney(summary?.dividendIncome, { sign: true })}
-          tone={summary?.dividendIncome}
-          sub="税后到手，含已清仓标的"
-          pending={pending}
-        />
-        <Stat
-          label="总回报"
-          value={formatMoney(summary?.totalPnl, { sign: true })}
-          tone={summary?.totalPnl}
-          sub="浮动 + 已实现 + 分红"
-          pending={pending}
-        />
-      </div>
+      {/* 总览：左边是「现在值多少」，右边是「怎么来的」。
+        * 七张等权卡片说的是「这里有七个数」，而这个产品真正的主张是
+        * 总回报 = 浮动 + 已实现 + 分红——所以把它排成一条等式，而不是一排卡片。 */}
+      <section className="overview" aria-label="资产总览">
+        <div className="overview__value">
+          <div className="overview__label">总市值</div>
+          <div className="overview__market tnum">
+            {pending ? <span className="skeleton skeleton--hero" /> : formatMoney(summary?.marketValue)}
+          </div>
+          <div className="overview__meta">
+            {pending ? (
+              <span className="skeleton" style={{ width: 132 }} />
+            ) : (
+              <>
+                <span className={`delta delta--${toneName(summary?.dayChange)}`}>
+                  {formatPct(summary?.dayChangePct, { sign: true })}
+                </span>
+                <span>
+                  今日 {formatMoney(summary?.dayChange, { sign: true })}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="overview__cost">
+            {pending ? (
+              <span className="skeleton" style={{ width: 150 }} />
+            ) : (
+              <>
+                <span>
+                  成本 <strong className="tnum">{formatMoney(summary?.costBasis)}</strong>
+                </span>
+                <span>持有 {summary?.holdingCount ?? 0} 只标的</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="returns">
+          <div className="returns__head">
+            <span className="overview__label">总回报</span>
+            {/* 不加正号，理由同 ReturnPart：这块区域的方向由 ▲/▼ 表达。
+              * 表格里的盈亏列没有 ▲/▼，正负号在那边必须保留。 */}
+            <span className={`returns__total tnum ${pnlClass(summary?.totalPnl)} dir`}>
+              {pending ? (
+                <span className="skeleton skeleton--value" />
+              ) : (
+                formatMoney(summary?.totalPnl)
+              )}
+            </span>
+          </div>
+
+          <div className="returns__eq">
+            <ReturnPart
+              kind="unrealized"
+              label="浮动盈亏"
+              value={summary?.unrealizedPnl}
+              sub={pending ? undefined : formatPct(summary?.unrealizedPnlPct, { sign: true })}
+              pending={pending}
+            />
+            <span className="returns__op" aria-hidden="true">
+              +
+            </span>
+            <ReturnPart
+              kind="realized"
+              label="已实现盈亏"
+              value={summary?.realizedPnl}
+              sub="卖出结算"
+              pending={pending}
+            />
+            <span className="returns__op" aria-hidden="true">
+              +
+            </span>
+            <ReturnPart
+              kind="dividend"
+              label="累计分红"
+              value={summary?.dividendIncome}
+              sub="税后到手"
+              pending={pending}
+            />
+          </div>
+        </div>
+      </section>
 
       <div className="dashboard-grid">
         <div>
@@ -231,10 +270,17 @@ export function Dashboard() {
                     </span>
                   </div>
                   <div className="bar-row__track">
+                    {/* scaleX 而不是 width：动 width 每帧重排，动 transform 只走合成层 */}
                     <div
                       className="bar-row__fill"
-                      style={{ width: `${Math.max(1, (p.weight ?? 0) * 100)}%` }}
+                      style={{ transform: `scaleX(${Math.min(1, Math.max(0.004, p.weight ?? 0))})` }}
                     />
+                  </div>
+                  <div className="bar-row__sub">
+                    <span>{p.holdingCount} 只标的</span>
+                    <span className={`tnum ${pnlClass(p.unrealizedPnl)}`}>
+                      浮动 {formatMoney(p.unrealizedPnl, { sign: true })}
+                    </span>
                   </div>
                 </div>
               ))}
@@ -248,47 +294,35 @@ export function Dashboard() {
   )
 }
 
-interface StatProps {
+interface ReturnPartProps {
+  kind: 'unrealized' | 'realized' | 'dividend'
   label: string
-  value: string
-  /** 正负决定配色；不传则用默认前景色 */
-  tone?: number | null
-  /** 涨跌幅胶囊，跟随 tone 配色 */
-  delta?: string
+  value: number | null | undefined
   sub?: string
-  accent?: 'accent'
   pending?: boolean
 }
 
-function Stat({ label, value, tone, delta, sub, accent, pending }: StatProps) {
-  // 左侧色带：涨跌指标跟随盈亏方向，其余用强调色或中性色
-  const stripe =
-    accent === 'accent'
-      ? ' stat--accent'
-      : tone === undefined || tone === null || tone === 0
-        ? ''
-        : tone > 0
-          ? ' stat--up'
-          : ' stat--down'
-  const toneClass = tone === undefined ? '' : ` ${pnlClass(tone)}`
-  const deltaTone =
-    tone === undefined || tone === null || tone === 0 ? 'flat' : tone > 0 ? 'up' : 'down'
+/**
+ * 等式里的一项。分红不走红绿——它没有方向，见 dividendClass 的说明。
+ *
+ * 数值不加 + 前缀（不传 sign）：这一行里的 + 是运算符，专属于加号；
+ * 正号跟运算符同字体同字号同颜色并排出现会互相冒充，
+ * 而方向已经由 ▲/▼（.dir）和颜色各表达过一次了，正号是第三份冗余。
+ * 负数的 − 由 formatMoney 本身带出，不受影响。
+ * 副标签的 +59.18% 保留符号——它在另一行，且自己没有方向记号。
+ */
+function ReturnPart({ kind, label, value, sub, pending }: ReturnPartProps) {
+  const tone = kind === 'dividend' ? dividendClass(value) : pnlClass(value)
+  const dir = kind === 'dividend' ? '' : ' dir'
 
   return (
-    <div className={`stat${stripe}`}>
-      <div className="stat__label">{label}</div>
-      <div className={`stat__value tnum${toneClass}`}>
-        {pending ? <span className="skeleton skeleton--value" /> : value}
+    <div className="returns__part">
+      <div className="returns__part-label">{label}</div>
+      <div className={`returns__part-value tnum ${tone}${dir}`}>
+        {pending ? <span className="skeleton" style={{ width: 88 }} /> : formatMoney(value)}
       </div>
-      <div className="stat__sub">
-        {pending ? (
-          <span className="skeleton" style={{ width: 76 }} />
-        ) : (
-          <>
-            {delta && <span className={`delta delta--${deltaTone}`}>{delta}</span>}
-            {sub}
-          </>
-        )}
+      <div className="returns__part-sub">
+        {pending ? <span className="skeleton" style={{ width: 60 }} /> : sub}
       </div>
     </div>
   )
@@ -406,7 +440,7 @@ function HoldingRows({
           )}
         </td>
         {/* 分红为 0 的标的显示「—」而不是 $0.00，避免一整列零把有分红的行淹没 */}
-        <td className={`tnum ${h.dividendIncome !== 0 ? pnlClass(h.dividendIncome) : ''}`}>
+        <td className={`tnum ${dividendClass(h.dividendIncome)}`}>
           {h.dividendIncome === 0 ? (
             '—'
           ) : (
@@ -432,12 +466,14 @@ function HoldingRows({
           ) : (
             <span className="weight-cell">
               <span className="weight-cell__track">
+                {/* 不设下限：Math.max(2,…) 会把 0.3% 和 5% 画成同样长，
+                  * 那就不是「看得见」，而是读错。极小值由 CSS 的 min-width 兜底成一根发丝。 */}
                 <span
                   className="weight-cell__fill"
-                  style={{ width: `${Math.min(100, Math.max(2, (h.weight ?? 0) * 100))}%` }}
+                  style={{ width: `${Math.min(100, Math.max(0, (h.weight ?? 0) * 100))}%` }}
                 />
               </span>
-              {formatPct(h.weight)}
+              <span className="weight-cell__pct">{formatPct(h.weight)}</span>
             </span>
           )}
         </td>
@@ -457,7 +493,7 @@ function HoldingRows({
             <td className={`tnum ${pnlClass(p.unrealizedPnl)}`}>
               {p.quantity > 0 ? formatMoney(p.unrealizedPnl, { sign: true }) : '—'}
             </td>
-            <td className={`tnum ${p.dividendIncome !== 0 ? pnlClass(p.dividendIncome) : ''}`}>
+            <td className={`tnum ${dividendClass(p.dividendIncome)}`}>
               {p.dividendIncome !== 0 ? formatMoney(p.dividendIncome, { sign: true }) : '—'}
             </td>
             <td className={`tnum ${pnlClass(p.realizedPnl)}`} colSpan={2}>
