@@ -130,7 +130,6 @@ export function pnlClass(v: number | null | undefined): string {
  * 分红不是方向性的：到手就是到手，不存在「跌」。用红绿涂它会让人以为
  * 这一列也在跟着行情动，而且将来切换成「绿涨红跌」时会整列变色，
  * 传达出一个根本不存在的方向。所以分红用强调色，不进红绿体系。
- * 见 PRODUCT.md 的品牌承诺与 REQUIREMENTS §7。
  */
 export function dividendClass(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v) || v === 0) return 'pnl-flat'

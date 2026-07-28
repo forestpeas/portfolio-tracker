@@ -434,7 +434,7 @@ test('出金也计入 XIRR：中途取走的钱是拿回来的回报', () => {
   close(withdrawn.netContribution, 40_000)
 })
 
-test('TWR 暂时恒为 null（依赖每日净值序列，ROADMAP #6）', () => {
+test('TWR 暂时恒为 null（依赖每日净值序列）', () => {
   const r = computeReturns({
     cashFlows: [cash({ type: 'DEPOSIT', amount: 1000, date: '2025-01-01' })],
     endingValue: 1200,

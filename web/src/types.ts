@@ -141,7 +141,7 @@ export interface ReturnsResult {
   /** 第一笔现金投入或股权激励归属日期 */
   firstFlowDate: string | null
   asOf: string
-  /** TWR 需要每日净值序列，尚未实现（ROADMAP #6） */
+  /** TWR 需要每日净值序列，尚未实现 */
   twr: null
 }
 
