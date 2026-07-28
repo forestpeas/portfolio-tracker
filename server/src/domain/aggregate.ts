@@ -27,10 +27,17 @@ function toPlatformHolding(
   platformNames: ReadonlyMap<number, string>,
   price: number | null,
 ): PlatformHolding {
-  const marketValue = price === null ? null : roundMoney(lot.quantity * price)
+  const multiplier = lot.multiplier ?? 1
+  const marketValue = price === null ? null : roundMoney(lot.quantity * price * multiplier)
   return {
     platformId: lot.platformId,
     platformName: platformNames.get(lot.platformId) ?? `#${lot.platformId}`,
+    assetClass: lot.assetClass ?? 'STOCK',
+    multiplier,
+    underlyingSymbol: lot.underlyingSymbol ?? null,
+    expiry: lot.expiry ?? null,
+    strike: lot.strike ?? null,
+    optionRight: lot.optionRight ?? null,
     quantity: lot.quantity,
     avgCost: lot.avgCost,
     costBasis: lot.costBasis,
@@ -44,7 +51,7 @@ function toPlatformHolding(
 /**
  * 把 (symbol, platform) 维度的持仓按 symbol 合并，套上行情算出市值与盈亏。
  *
- * 跨平台合并时均价按总成本/总股数重算——同一标的在不同平台的买入成本不同，
+ * 跨平台合并时均价按总成本/总数量/乘数重算——同一标的在不同平台的买入成本不同，
  * 合并均价必须是加权的，不能对各平台均价取平均。
  */
 export function aggregate(input: AggregateInput): PortfolioResponse {
@@ -73,6 +80,8 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     const quote = quotes.get(symbol)
     const price = quote?.price ?? null
     const prevClose = quote?.prevClose ?? null
+    const instrument = symbolLots[0]
+    const multiplier = instrument.multiplier ?? 1
 
     const quantity = symbolLots.reduce((s, l) => s + l.quantity, 0)
     const costBasis = roundMoney(symbolLots.reduce((s, l) => s + l.costBasis, 0))
@@ -81,17 +90,26 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     const dividendTtm = roundMoney(symbolLots.reduce((s, l) => s + l.dividendIncomeTtm, 0))
     const isOpen = quantity > QTY_EPSILON
 
-    const marketValue = isOpen && price !== null ? roundMoney(quantity * price) : isOpen ? null : 0
+    const marketValue =
+      isOpen && price !== null ? roundMoney(quantity * price * multiplier) : isOpen ? null : 0
     const unrealizedPnl = marketValue === null ? null : roundMoney(marketValue - costBasis)
     // 今日盈亏用「现价 - 前收」乘持股；手动价场景下这个数意义有限，前端会标注
     const dayChange =
-      isOpen && price !== null && prevClose !== null ? roundMoney((price - prevClose) * quantity) : null
+      isOpen && price !== null && prevClose !== null
+        ? roundMoney((price - prevClose) * quantity * multiplier)
+        : null
 
     const holding: Holding = {
       symbol,
       name: instrumentNames.get(symbol) ?? null,
+      assetClass: instrument.assetClass ?? 'STOCK',
+      multiplier,
+      underlyingSymbol: instrument.underlyingSymbol ?? null,
+      expiry: instrument.expiry ?? null,
+      strike: instrument.strike ?? null,
+      optionRight: instrument.optionRight ?? null,
       quantity,
-      avgCost: isOpen ? roundPrice(costBasis / quantity) : 0,
+      avgCost: isOpen ? roundPrice(costBasis / (quantity * multiplier)) : 0,
       costBasis,
       price,
       prevClose,
@@ -111,6 +129,7 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
         unrealizedPnl === null ? null : roundMoney(unrealizedPnl + realizedPnl + dividendIncome),
       weight: null, // 需要总市值，下面统一回填
       isManualPrice: quote?.isManual ?? false,
+      manualSetAt: quote?.manualSetAt ?? null,
       quoteStale: quote?.stale ?? false,
       quoteFetchedAt: quote?.fetchedAt ?? null,
       platforms: symbolLots
@@ -131,8 +150,13 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
   // 清仓标的按「这只票总共赚了多少」排，分红也是收益的一部分
   closed.sort((a, b) => b.realizedPnl + b.dividendIncome - (a.realizedPnl + a.dividendIncome))
 
-  const totalCostBasis = roundMoney(open.reduce((s, h) => s + h.costBasis, 0))
-  const totalUnrealized = roundMoney(totalMarketValue - totalCostBasis)
+  // 缺价持仓既不能按 0 市值计入，也不能只把它的成本塞进汇总；否则会被误报为
+  // 已亏损 100%。组合级成本和浮盈只汇总有价持仓，行级仍保留完整成本并返回 null 浮盈。
+  const pricedOpen = open.filter((h) => h.marketValue !== null)
+  const totalCostBasis = roundMoney(pricedOpen.reduce((s, h) => s + h.costBasis, 0))
+  const totalUnrealized = roundMoney(
+    pricedOpen.reduce((s, h) => s + (h.unrealizedPnl ?? 0), 0),
+  )
   const totalDayChange = roundMoney(open.reduce((s, h) => s + (h.dayChange ?? 0), 0))
   // 已实现盈亏与分红都要含清仓标的，否则卖光的票收益会凭空消失
   const totalRealized = roundMoney(
@@ -169,7 +193,7 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
   )
 
   const fetchedTimes = [...quotes.values()]
-    .map((q) => q.fetchedAt)
+    .map((q) => q.manualSetAt ?? q.fetchedAt)
     .filter((t): t is string => typeof t === 'string')
   const quotesUpdatedAt = fetchedTimes.length ? fetchedTimes.sort().at(-1)! : null
 
@@ -206,7 +230,9 @@ function buildPlatformBreakdown(
         acc.set(p.platformId, entry)
       }
       entry.marketValue += p.marketValue ?? 0
-      entry.costBasis += p.costBasis
+      // 与组合汇总保持同一口径：缺价持仓的市值、成本和浮盈一起排除，
+      // 避免平台层出现「市值 0、成本非零、浮盈却为 0」的互相矛盾状态。
+      if (p.marketValue !== null) entry.costBasis += p.costBasis
       entry.unrealizedPnl += p.unrealizedPnl ?? 0
       entry.realizedPnl += p.realizedPnl
       entry.dividendIncome += p.dividendIncome

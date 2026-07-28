@@ -2,8 +2,37 @@
 /**
  * EQUITY_AWARD = 已归属并到账的股权激励；price 是归属日每股公允价值
  * SPLIT = 拆股 / 合股；quantity 是换股比例，price 与 fee 恒为 0
+ * EXPIRE / EXERCISE = 期权到期作废 / 行权；quantity 是终结张数，price 与 fee 恒为 0
  */
-export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND' | 'EQUITY_AWARD' | 'SPLIT'
+export type TransactionType =
+  | 'BUY'
+  | 'SELL'
+  | 'DIVIDEND'
+  | 'EQUITY_AWARD'
+  | 'SPLIT'
+  | 'EXPIRE'
+  | 'EXERCISE'
+
+export type AssetClass = 'STOCK' | 'OPTION'
+
+export type OptionRight = 'CALL' | 'PUT'
+
+/**
+ * 期权合约的展示字段，由后端从 OCC 代码拆解后一并返回。
+ *
+ * 股票行的这几个字段全是 null（multiplier 为 1），所以判断一行是不是期权
+ * 只看 assetClass，不要靠 expiry 之类是否有值——将来若有别的资产类别
+ * 复用这些字段，那种写法会静默地把它当成期权。
+ */
+export interface OptionFields {
+  assetClass: AssetClass
+  /** 一单位成交数量对应的基础份额；股票为 1，标准美股期权为 100 */
+  multiplier: number
+  underlyingSymbol: string | null
+  expiry: string | null
+  strike: number | null
+  optionRight: OptionRight | null
+}
 
 /** 买卖之外的现金变动 */
 export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
@@ -16,25 +45,34 @@ export interface Platform {
   createdAt: string
 }
 
-export interface Transaction {
+export interface Transaction extends OptionFields {
   id: number
   platformId: number
   symbol: string
   type: TransactionType
-  /** DIVIDEND 时为除权日，EQUITY_AWARD 时为归属/到账日，SPLIT 时为生效日 */
+  /**
+   * DIVIDEND 时为除权日，EQUITY_AWARD 时为归属/到账日，SPLIT 时为生效日，
+   * EXPIRE / EXERCISE 时为事件日
+   */
   tradeDate: string
-  /** DIVIDEND 时为除权日持股数，EQUITY_AWARD 时为实际到账股数，SPLIT 时为换股比例 */
+  /**
+   * DIVIDEND 时为除权日持股数，EQUITY_AWARD 时为实际到账股数，
+   * SPLIT 时为换股比例，期权为张数（一张对应 multiplier 股）
+   */
   quantity: number
-  /** DIVIDEND 时为每股股息（含税），EQUITY_AWARD 时为归属日每股公允价值；SPLIT 恒为 0 */
+  /**
+   * DIVIDEND 时为每股股息（含税），EQUITY_AWARD 时为归属日每股公允价值，
+   * 期权买卖为每股权利金；SPLIT 与 EXPIRE / EXERCISE 恒为 0
+   */
   price: number
-  /** DIVIDEND 时为预扣税；EQUITY_AWARD 与 SPLIT 固定为 0 */
+  /** DIVIDEND 时为预扣税；EQUITY_AWARD、SPLIT 与 EXPIRE / EXERCISE 固定为 0 */
   fee: number
   note: string | null
   createdAt: string
   updatedAt: string
 }
 
-export interface PlatformHolding {
+export interface PlatformHolding extends OptionFields {
   platformId: number
   platformName: string
   quantity: number
@@ -46,7 +84,7 @@ export interface PlatformHolding {
   dividendIncome: number
 }
 
-export interface Holding {
+export interface Holding extends OptionFields {
   symbol: string
   name: string | null
   quantity: number
@@ -65,6 +103,8 @@ export interface Holding {
   totalReturn: number | null
   weight: number | null
   isManualPrice: boolean
+  /** 手动价的设置时间；期权只能手动定价，界面靠它说明「这个价有多旧」 */
+  manualSetAt: string | null
   quoteStale: boolean
   quoteFetchedAt: string | null
   platforms: PlatformHolding[]

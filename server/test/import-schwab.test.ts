@@ -66,6 +66,18 @@ test('买入的费用进 fee，金额与券商 Amount 列一致', () => {
   assert.equal(t.fee, 0.02)
 })
 
+test('普通买卖动作携带 OCC 代码时明确跳过，不会误按股票乘数导入', () => {
+  const r = parse(
+    csv(
+      '"06/12/2026","Buy","AAPL  260116C00150000","AAPL CALL","1","$5.00","$0.65","-$500.65"',
+    ),
+  )
+
+  assert.equal(r.transactions.length, 0)
+  assert.equal(r.skipped.length, 1)
+  assert.match(r.skipped[0].reason, /期权成交暂不支持自动导入/)
+})
+
 test('Schwab 导出是倒序的，解析后按日期升序', () => {
   const r = parse(
     csv(

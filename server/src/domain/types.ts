@@ -1,8 +1,20 @@
 /**
  * EQUITY_AWARD = 已归属并到账的股权激励；price 是归属日每股公允价值。
  * SPLIT = 拆股/合股；quantity 是换股比例（4:1 拆股为 4，1:10 合股为 0.1）。
+ * EXPIRE / EXERCISE = 期权到期或行权；quantity 是终结张数，price 与 fee 为 0。
  */
-export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND' | 'EQUITY_AWARD' | 'SPLIT'
+export type TransactionType =
+  | 'BUY'
+  | 'SELL'
+  | 'DIVIDEND'
+  | 'EQUITY_AWARD'
+  | 'SPLIT'
+  | 'EXPIRE'
+  | 'EXERCISE'
+
+export type AssetClass = 'STOCK' | 'OPTION'
+
+export type OptionRight = 'CALL' | 'PUT'
 
 /** 买卖之外的现金变动。入金/利息为进账，出金/账户费用为出账。 */
 export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
@@ -20,6 +32,13 @@ export interface Instrument {
   name: string | null
   exchange: string | null
   currency: string
+  assetClass: AssetClass
+  /** 一单位成交数量对应的基础份额；股票为 1，标准美股期权为 100。 */
+  multiplier: number
+  underlyingSymbol: string | null
+  expiry: string | null
+  strike: number | null
+  optionRight: OptionRight | null
   updatedAt: string
 }
 
@@ -27,14 +46,20 @@ export interface Transaction {
   id: number
   platformId: number
   symbol: string
+  assetClass: AssetClass
+  multiplier: number
+  underlyingSymbol: string | null
+  expiry: string | null
+  strike: number | null
+  optionRight: OptionRight | null
   type: TransactionType
-  /** 交易日期；DIVIDEND 时为除权日，EQUITY_AWARD 时为归属/到账日，SPLIT 时为生效日 */
+  /** 交易日期；分红为除权日，股权激励为归属日，拆合股为生效日，期权终结为事件日 */
   tradeDate: string // YYYY-MM-DD
-  /** 股数；DIVIDEND 时为除权日持股数，EQUITY_AWARD 时为实际到账股数，SPLIT 时为比例 */
+  /** 股票为股数，期权为张数；分红为除权日持股数，拆合股为换股比例 */
   quantity: number
-  /** 每股成交价；DIVIDEND 时为每股股息，EQUITY_AWARD 时为归属日公允价值，SPLIT 固定为 0 */
+  /** 股票为每股成交价，期权为每股权利金；拆合股和期权终结事件固定为 0 */
   price: number
-  /** 本笔费用合计；DIVIDEND 时为预扣税；EQUITY_AWARD 与 SPLIT 固定为 0 */
+  /** 本笔费用合计；分红为预扣税；股权激励、拆合股和期权终结事件固定为 0 */
   fee: number
   note: string | null
   createdAt: string
@@ -58,10 +83,16 @@ export interface CashFlow {
 export interface Lot {
   symbol: string
   platformId: number
+  assetClass: AssetClass
+  multiplier: number
+  underlyingSymbol: string | null
+  expiry: string | null
+  strike: number | null
+  optionRight: OptionRight | null
   quantity: number
   /** 加权平均成本（含买入费用），持仓为 0 时为 0 */
   avgCost: number
-  /** 剩余持仓的总成本 = quantity * avgCost */
+  /** 剩余持仓的总成本 = quantity * avgCost * multiplier */
   costBasis: number
   /** 累计已实现盈亏（已扣除买卖两端费用） */
   realizedPnl: number
@@ -98,6 +129,12 @@ export interface Quote {
 export interface PlatformHolding {
   platformId: number
   platformName: string
+  assetClass: AssetClass
+  multiplier: number
+  underlyingSymbol: string | null
+  expiry: string | null
+  strike: number | null
+  optionRight: OptionRight | null
   quantity: number
   avgCost: number
   costBasis: number
@@ -111,6 +148,12 @@ export interface PlatformHolding {
 export interface Holding {
   symbol: string
   name: string | null
+  assetClass: AssetClass
+  multiplier: number
+  underlyingSymbol: string | null
+  expiry: string | null
+  strike: number | null
+  optionRight: OptionRight | null
   quantity: number
   avgCost: number
   costBasis: number
@@ -131,6 +174,7 @@ export interface Holding {
   /** 市值占总市值比例，0~1 */
   weight: number | null
   isManualPrice: boolean
+  manualSetAt: string | null
   quoteStale: boolean
   quoteFetchedAt: string | null
   platforms: PlatformHolding[]

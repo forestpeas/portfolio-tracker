@@ -76,7 +76,7 @@ function emptyLedger(): CashLedger {
  *
  * 买卖和分红同样会动现金，但它们记在 transactions 里，不重复记进 cash_flows。
  * 股权激励是实物形式的外部投入，只增加持仓和成本，不改变券商现金余额；
- * 拆股/合股只改变证券数量，同样不产生现金事件。
+ * 拆股/合股只改变证券数量；期权到期或行权只核销持仓，两者都不产生现金事件。
  * 两张表各记各的事实，余额是它们的和，任何一边都不存这个结论。
  */
 export function computeCashLedger(
@@ -101,8 +101,9 @@ export function computeCashLedger(
   }
   for (const tx of transactions) {
     let delta = 0
-    if (tx.type === 'BUY') delta = -(tx.quantity * tx.price + tx.fee)
-    else if (tx.type === 'SELL') delta = tx.quantity * tx.price - tx.fee
+    const multiplier = tx.multiplier ?? 1
+    if (tx.type === 'BUY') delta = -(tx.quantity * tx.price * multiplier + tx.fee)
+    else if (tx.type === 'SELL') delta = tx.quantity * tx.price * multiplier - tx.fee
     else if (tx.type === 'DIVIDEND') delta = tx.quantity * tx.price - tx.fee
     // 归属是实物投入，不是现金事件，但它本身足以说明一个空账户的现金为 0。
     if (delta !== 0) {
@@ -140,12 +141,13 @@ export function computeCashLedger(
   }
 
   for (const tx of transactions) {
+    const multiplier = tx.multiplier ?? 1
     if (tx.type === 'BUY') {
-      const cost = tx.quantity * tx.price + tx.fee
+      const cost = tx.quantity * tx.price * multiplier + tx.fee
       led.buyCost += cost
       bump(tx.platformId, -cost)
     } else if (tx.type === 'SELL') {
-      const proceeds = tx.quantity * tx.price - tx.fee
+      const proceeds = tx.quantity * tx.price * multiplier - tx.fee
       led.sellProceeds += proceeds
       bump(tx.platformId, proceeds)
     } else if (tx.type === 'DIVIDEND') {

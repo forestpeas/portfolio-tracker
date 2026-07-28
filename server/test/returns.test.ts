@@ -40,6 +40,16 @@ function close(actual: number | null, expected: number, tolerance = 0.005, msg?:
   )
 }
 
+const OPTION_META = {
+  symbol: 'AAPL  260116C00150000',
+  assetClass: 'OPTION' as const,
+  multiplier: 100,
+  underlyingSymbol: 'AAPL',
+  expiry: '2026-01-16',
+  strike: 150,
+  optionRight: 'CALL' as const,
+}
+
 // 固定 asOf。跟 positions.test.ts 同一个理由：不固定的话「距今多少年」会随真实
 // 日期漂移，XIRR 每天都不一样，测试会在某天突然变红。
 const AS_OF = '2026-07-26'
@@ -72,6 +82,54 @@ test('现金余额 = 入金 − 出金 + 利息 − 费用 − 买入 + 卖出 +
   close(led.sellProceeds, sellProceeds)
   close(led.dividend, dividend)
   assert.equal(led.tracked, true)
+})
+
+test('期权买卖现金按合约乘数计算，费用不乘合约乘数', () => {
+  const led = computeCashLedger(
+    [
+      tx({ ...OPTION_META, type: 'BUY', quantity: 1, price: 5, fee: 0.65, tradeDate: '2026-01-02' }),
+      tx({ ...OPTION_META, type: 'SELL', quantity: 1, price: 8, fee: 0.65, tradeDate: '2026-01-03' }),
+    ],
+    [cash({ type: 'DEPOSIT', amount: 500.65, date: '2026-01-01' })],
+  )
+
+  close(led.buyCost, 500.65)
+  close(led.sellProceeds, 799.35)
+  close(led.balance, 799.35)
+  close(led.byPlatform.get(1) ?? null, 799.35)
+  assert.equal(led.tracked, true)
+})
+
+test('期权到期与行权只核销持仓，不改变现金账本', () => {
+  const buy = tx({
+    ...OPTION_META,
+    type: 'BUY',
+    quantity: 1,
+    price: 5,
+    fee: 0.65,
+    tradeDate: '2026-01-02',
+  })
+  const funding = [cash({ type: 'DEPOSIT', amount: 500.65, date: '2026-01-01' })]
+  const baseline = computeCashLedger([buy], funding)
+
+  for (const type of ['EXPIRE', 'EXERCISE'] as const) {
+    const terminal = tx({
+      ...OPTION_META,
+      type,
+      quantity: 1,
+      price: 0,
+      fee: 0,
+      tradeDate: '2026-01-16',
+    })
+    const led = computeCashLedger([buy, terminal], funding)
+
+    assert.equal(led.balance, baseline.balance)
+    assert.equal(led.buyCost, baseline.buyCost)
+    assert.equal(led.sellProceeds, baseline.sellProceeds)
+    assert.equal(led.dividend, baseline.dividend)
+    assert.equal(led.tracked, baseline.tracked)
+    assert.equal(led.byPlatform.get(1), baseline.byPlatform.get(1))
+  }
 })
 
 test('没录过现金流水时 tracked 为 false，余额只是买卖净额', () => {

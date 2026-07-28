@@ -69,6 +69,8 @@
   --up: #f6465d;
   --down: #2ebd85;
   --warn: #f0b429;
+  /* 橙底上用深色前景：#fff 只有 2.0:1，深色 10.26:1 */
+  --warn-fg: #0b0d11;
   --danger: #f6465d;
   --danger-hover: #ff6b80;
   /* 同理，红底上 #fff 只有 3.53:1 */
@@ -149,6 +151,7 @@
   --up: #c11f38;
   --down: #067a57;
   --warn: #8a5206;
+  --warn-fg: #ffffff;
   --danger: #c11f38;
   --danger-hover: #a3132b;
   --danger-fg: #ffffff;
@@ -1378,6 +1381,39 @@ select {
   grid-column: 1 / -1;
 }
 
+/* 一组必须合起来才成立的字段。
+ *
+ * 目前只有期权合约用它：正股 + 到期日 + 行权价 + 认购/认沽这四项单独看都不是
+ * 一个标的，凑齐了才是。散在其他字段之间会被当成四个互不相干的输入，
+ * 圈起来才看得出「这一组共同定义了一样东西」。
+ *
+ * 浏览器默认的 fieldset 会在边框上给 legend 挖个缺口，那个缺口的位置和宽度
+ * 各家实现不一样，对不齐。这里把 legend 拿出来当独立的一行标题，
+ * 边框就是一条完整的框。 */
+.fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--s-5) var(--s-6) var(--s-6);
+  margin: 0 0 var(--s-6);
+  min-width: 0;
+}
+
+.fieldset__legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  margin-bottom: var(--s-5);
+  font-size: var(--t-small);
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+/* float 之后 legend 脱离常规流，后面的 form-grid 会跟它挤在同一行——
+ * 清一下浮动，网格才从下一行开始。 */
+.fieldset__legend + * {
+  clear: both;
+}
+
 .toolbar {
   display: flex;
   gap: var(--s-5);
@@ -1636,6 +1672,36 @@ select {
   border: 1px solid var(--border-strong);
 }
 
+/* 期权到期作废 / 行权：合约归零，剩余权利金转成已实现亏损。
+ * 亏损是结果不是方向——涂成卖出那档红会让人以为收到了钱，而且「绿涨红跌」
+ * 开关上线后还会跟着翻转。所以同拆合股走中性描边档。
+ * 两者共用一套配色但保留两个类名：它们是不同的事实（行权后账户里会多出正股，
+ * 到期不会），将来若要给行权单独加个记号，不用先把类名拆开。 */
+.tag--expire,
+.tag--exercise {
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--border-strong);
+}
+
+/* 临近到期：到期日 ≤ 7 天且还没平仓。
+ * 用橙（--warn）而不是红：它和「行情过期」是同一类信号——不是亏了钱，
+ * 而是「这条数据有时效，该去处理了」。红被涨跌和删除占死，挤进去会读成亏损。 */
+.tag--expiring {
+  background: var(--tint-warn);
+  color: var(--warn-text);
+  border: 1px solid var(--tint-warn-border);
+}
+
+/* 已过期却还挂在持仓里：这不是状态而是待办——期权到期不会自动平仓，
+ * 得由用户补一笔到期作废或行权。比「临近到期」更重一档，用实心填充档拉开层级，
+ * 让它在一列橙描边里仍然跳出来。 */
+.tag--expired {
+  background: var(--warn);
+  color: var(--warn-fg);
+  border: 1px solid var(--warn);
+}
+
 /* 资金流水的类型标签。
  *
  * 这两档不表示进出方向——方向由金额列的 +/− 表达，涂色是第二遍；
@@ -1816,6 +1882,47 @@ tbody td:first-child .tx-cell {
   grid-template-columns: minmax(0, 1fr) 288px;
   gap: var(--s-6);
   align-items: start;
+}
+
+/* 股票和期权两块表纵向堆叠，共用左栏。间距比 --s-6 大一档：
+ * 它们是两类资产而不是同一张表的两段，需要一眼看出断点。 */
+.dashboard-holdings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-9);
+  min-width: 0;
+}
+
+/* 表格下方的口径说明。放在 table-wrap 里面而不是外面，它解释的是这张表本身，
+ * 挪到外面就成了跟下一块并列的独立段落。 */
+.table-note {
+  margin: 0;
+  padding: var(--s-5) var(--s-6);
+  border-top: 1px solid var(--border);
+  background: var(--bg-sunken);
+  font-size: var(--t-micro);
+  line-height: 1.55;
+  color: var(--text-faint);
+}
+
+/* 到期列。日期本身不着色——一个正常的到期日不是警告。
+ * 只有临近和已过期才上色，且颜色落在整格（含下面的倒计时），
+ * 因为「01/16/26」和「还剩 3 天」说的是同一件事，分开染色会显得是两条信息。 */
+.expiry-cell--soon {
+  color: var(--warn-text);
+}
+
+.expiry-cell--soon .cell-sub,
+.expiry-cell--expired .cell-sub {
+  color: inherit;
+  font-weight: 500;
+}
+
+/* 已过期比临近到期重一档：它已经是一条待办（到期不会自动平仓），
+ * 加粗把它从一列同色的橙里拉出来。 */
+.expiry-cell--expired {
+  color: var(--warn-text);
+  font-weight: 600;
 }
 
 @media (max-width: 1060px) {

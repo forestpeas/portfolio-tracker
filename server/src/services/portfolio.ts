@@ -1,4 +1,5 @@
 import { aggregate } from '../domain/aggregate.js'
+import { isOccSymbol } from '../domain/options.js'
 import { buildLots } from '../domain/positions.js'
 import { computeCashLedger, computeReturns, type ReturnsResult } from '../domain/returns.js'
 import type { Lot, PortfolioResponse, Transaction } from '../domain/types.js'
@@ -79,7 +80,8 @@ export async function getHoldingDetail(symbol: string): Promise<HoldingDetail> {
 
 /** 强制刷新全部出现过的标的行情 */
 export async function refreshAllQuotes(): Promise<{ refreshed: number; failed: string[] }> {
-  const symbols = distinctSymbols()
+  // 期权只走手动价，不应在“刷新行情”时被当作股票代码请求外部数据源。
+  const symbols = distinctSymbols().filter((symbol) => !isOccSymbol(symbol))
   const quotes = await getQuotes(symbols, { refresh: true })
   const failed = symbols.filter((s) => quotes.get(s)?.stale || quotes.get(s)?.price === null)
   return { refreshed: symbols.length - failed.length, failed }

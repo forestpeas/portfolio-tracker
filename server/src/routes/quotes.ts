@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { refreshAllQuotes } from '../services/portfolio.js'
 import { clearManualPrice, searchSymbols, setManualPrice } from '../services/quotes.js'
 import { asyncHandler } from '../util/async-handler.js'
-import { normalizeSymbol, requireNumber, requireString } from '../util/validate.js'
+import { normalizeInstrumentSymbol, requireNumber, requireString } from '../util/validate.js'
 
 export const quotesRouter = Router()
 
@@ -14,13 +14,13 @@ quotesRouter.post(
 )
 
 quotesRouter.put('/:symbol/manual', (req, res) => {
-  const symbol = normalizeSymbol(req.params.symbol)
+  const symbol = normalizeInstrumentSymbol(req.params.symbol)
   const price = requireNumber(req.body?.price, '价格', { min: 0 })
   res.json(setManualPrice(symbol, price))
 })
 
 quotesRouter.delete('/:symbol/manual', (req, res) => {
-  clearManualPrice(normalizeSymbol(req.params.symbol))
+  clearManualPrice(normalizeInstrumentSymbol(req.params.symbol))
   res.status(204).end()
 })
 

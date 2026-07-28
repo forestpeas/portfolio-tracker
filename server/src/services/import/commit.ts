@@ -4,6 +4,7 @@
  * 与解析分离的理由：解析是纯函数（可在测试里跑任意文件），这里才碰 IO。
  */
 import { db } from '../../db/index.js'
+import { isOccSymbol } from '../../domain/options.js'
 import { findOversell, type LotInput } from '../../domain/positions.js'
 import { allLotInputs, insertTransaction } from '../../repo/transactions.js'
 import { insertCashFlow } from '../../repo/cash-flows.js'
@@ -134,7 +135,11 @@ export function planImport(platformId: number, parsed: ParseResult): CommitPlan 
   const blockers: string[] = []
   for (const t of newTransactions) {
     const values = [t.quantity, t.price, t.fee]
-    if (!values.every(Number.isFinite) || t.quantity <= 0 || t.price < 0 || t.fee < 0) {
+    if (isOccSymbol(t.symbol)) {
+      blockers.push(
+        `源文件第 ${t.srcLine} 行是期权合约，当前导入器没有足够信息安全识别开平仓方向，请手工录入。`,
+      )
+    } else if (!values.every(Number.isFinite) || t.quantity <= 0 || t.price < 0 || t.fee < 0) {
       blockers.push(`源文件第 ${t.srcLine} 行包含无效的股数、价格或费用。`)
     } else if (t.type === 'DIVIDEND' && t.fee > t.quantity * t.price) {
       blockers.push(

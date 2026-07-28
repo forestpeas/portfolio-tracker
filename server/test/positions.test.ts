@@ -28,6 +28,17 @@ function close(actual: number, expected: number, msg?: string) {
   )
 }
 
+const OPTION_SYMBOL = 'AAPL  260116C00150000'
+const OPTION_META = {
+  symbol: OPTION_SYMBOL,
+  assetClass: 'OPTION' as const,
+  multiplier: 100,
+  underlyingSymbol: 'AAPL',
+  expiry: '2026-01-16',
+  strike: 150,
+  optionRight: 'CALL' as const,
+}
+
 test('分批买入按加权平均计算均价，费用计入成本', () => {
   const lots = buildLots([
     tx({ type: 'BUY', quantity: 10, price: 200, fee: 1, tradeDate: '2026-01-02' }),
@@ -395,6 +406,70 @@ test('只有分红没有买入时不会凭空造出持仓', () => {
   close(lot.dividendIncome, 25)
 })
 
+test('期权买入按合约乘数计入成本，均价仍与每股权利金同单位', () => {
+  const [lot] = buildLots([
+    tx({ ...OPTION_META, type: 'BUY', quantity: 1, price: 5, fee: 0.65 }),
+  ])
+
+  assert.equal(lot.assetClass, 'OPTION')
+  assert.equal(lot.multiplier, 100)
+  assert.equal(lot.quantity, 1)
+  close(lot.costBasis, 500.65)
+  close(lot.avgCost, 5.0065)
+})
+
+test('期权卖出按合约乘数计算收入，交易费用只扣一次', () => {
+  const [lot] = buildLots([
+    tx({ ...OPTION_META, type: 'BUY', quantity: 1, price: 5, fee: 0.65 }),
+    tx({ ...OPTION_META, type: 'SELL', quantity: 1, price: 8, fee: 0.65, tradeDate: '2026-01-02' }),
+  ])
+
+  assert.equal(lot.quantity, 0)
+  assert.equal(lot.costBasis, 0)
+  close(lot.realizedPnl, 298.7)
+})
+
+test('期权到期或行权可部分终结，按比例核销剩余成本并拦截超量', () => {
+  const buy = tx({ ...OPTION_META, type: 'BUY', quantity: 2, price: 5, fee: 1 })
+  const expire = tx({
+    ...OPTION_META,
+    type: 'EXPIRE',
+    quantity: 1,
+    price: 0,
+    fee: 0,
+    tradeDate: '2026-01-16',
+  })
+  const exercise = tx({
+    ...OPTION_META,
+    type: 'EXERCISE',
+    quantity: 1,
+    price: 0,
+    fee: 0,
+    tradeDate: '2026-01-16',
+  })
+
+  const [partial] = buildLots([buy, expire])
+  assert.equal(partial.quantity, 1)
+  close(partial.costBasis, 500.5)
+  close(partial.avgCost, 5.005)
+  close(partial.realizedPnl, -500.5)
+  assert.equal(availableQuantity([buy, expire], OPTION_SYMBOL, 1), 1)
+
+  const [closed] = buildLots([buy, expire, exercise])
+  assert.equal(closed.quantity, 0)
+  assert.equal(closed.costBasis, 0)
+  close(closed.realizedPnl, -1001)
+  assert.equal(availableQuantity([buy, expire, exercise], OPTION_SYMBOL, 1), 0)
+
+  const issue = findOversell([
+    buy,
+    tx({ ...expire, id: 99, quantity: 3 }),
+  ])
+  assert.ok(issue)
+  assert.equal(issue.available, 2)
+  assert.equal(issue.requested, 3)
+})
+
 // --- 聚合层 ---
 
 function quote(symbol: string, price: number, prevClose: number): Quote {
@@ -445,6 +520,37 @@ test('聚合层跨平台加权合并均价并算出市值盈亏', () => {
   close(futu.costBasis, 2001)
 })
 
+test('股票与期权混合组合的市值、浮盈、今日涨跌和平台分布都使用各自乘数', () => {
+  const lots = buildLots([
+    tx({ symbol: 'MSFT', type: 'BUY', quantity: 10, price: 100 }),
+    tx({ ...OPTION_META, type: 'BUY', quantity: 1, price: 5, fee: 0.65 }),
+  ])
+  const result = aggregate({
+    lots,
+    quotes: new Map([
+      ['MSFT', quote('MSFT', 120, 110)],
+      [OPTION_SYMBOL, quote(OPTION_SYMBOL, 8, 7)],
+    ]),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+  })
+
+  const option = result.holdings.find((h) => h.symbol === OPTION_SYMBOL)!
+  assert.equal(option.assetClass, 'OPTION')
+  assert.equal(option.multiplier, 100)
+  close(option.avgCost, 5.0065)
+  close(option.marketValue!, 800)
+  close(option.unrealizedPnl!, 299.35)
+  close(option.dayChange!, 100)
+  close(option.platforms[0].marketValue!, 800)
+
+  close(result.summary.marketValue, 2000)
+  close(result.summary.costBasis, 1500.65)
+  close(result.summary.unrealizedPnl, 499.35)
+  close(result.summary.dayChange, 200)
+  close(result.platforms[0].marketValue, 2000)
+})
+
 test('清仓标的进 closedHoldings，其已实现盈亏仍计入总计', () => {
   const lots = buildLots([
     tx({ symbol: 'AAPL', type: 'BUY', quantity: 10, price: 200 }),
@@ -481,6 +587,37 @@ test('缺行情时市值为 null 且被标记，不污染总额', () => {
   assert.equal(nope.unrealizedPnl, null)
   assert.equal(result.summary.hasMissingPrice, true)
   close(result.summary.marketValue, 2500, '缺价标的不应被当成 0 市值悄悄计入')
+  close(result.summary.costBasis, 2000, '缺价标的的成本也不能单独进入组合汇总')
+  close(result.summary.unrealizedPnl, 500, '组合浮盈只汇总有价持仓，不能把缺价当作亏光')
+  close(result.summary.totalPnl, 500)
+  close(result.platforms[0].costBasis, 2000)
+  close(result.platforms[0].unrealizedPnl, 500)
+})
+
+test('只有尚未手动定价的期权时，组合不会把权利金成本误报为全部亏损', () => {
+  const lots = buildLots([
+    tx({ ...OPTION_META, type: 'BUY', quantity: 1, price: 5, fee: 0.65 }),
+  ])
+  const result = aggregate({
+    lots,
+    quotes: new Map(),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+  })
+
+  const [option] = result.holdings
+  close(option.costBasis, 500.65)
+  assert.equal(option.marketValue, null)
+  assert.equal(option.unrealizedPnl, null)
+  assert.equal(option.totalReturn, null)
+  assert.equal(result.summary.hasMissingPrice, true)
+  assert.equal(result.summary.marketValue, 0)
+  assert.equal(result.summary.costBasis, 0)
+  assert.equal(result.summary.unrealizedPnl, 0)
+  assert.equal(result.summary.unrealizedPnlPct, null)
+  assert.equal(result.summary.totalPnl, 0)
+  assert.equal(result.platforms[0].costBasis, 0)
+  assert.equal(result.platforms[0].unrealizedPnl, 0)
 })
 
 test('无持仓时汇总为零且百分比为 null 而非 NaN', () => {

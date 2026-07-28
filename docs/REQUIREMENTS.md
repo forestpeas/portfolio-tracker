@@ -33,13 +33,13 @@
 | 数据模型 | **交易流水驱动**，持仓实时派生 | 持仓不落库。改一笔历史流水，所有派生数据自动正确，不存在"补算"或"数据不一致"问题 |
 | 成本核算 | **加权平均成本** | 口径简单直观，符合国内投资者习惯。FIFO 见 ROADMAP #13 |
 | 行情 | 自动抓取 + 手动可覆盖 | 免费行情源可能失效或延迟，手动价是兜底，也用于估算非上市/停牌标的 |
-| 本期事件类型 | **买入 / 卖出 / 现金分红 / 已归属股权激励 / 拆股合股** | 五种事件的录入与展示均已交付。期权见 ROADMAP #5 |
+| 本期事件类型 | 股票为 `BUY` / `SELL` / `DIVIDEND` / `EQUITY_AWARD` / `SPLIT`；期权另支持 `EXPIRE` / `EXERCISE` | 七种事件均已全栈交付 |
 | 分红口径 | **单独一项，不并入已实现盈亏** | 价差收益和现金分红性质不同，混在一起看不出高股息标的的真实贡献。见 4.4 |
 | 现金流水类型 | **入金 / 出金 / 利息 / 账户费用** | 买入、卖出、分红对现金的影响从交易流水直接推导，不重复录入。见 4.5 |
 | 收益率口径 | **XIRR 为主，简单收益率作参照，TWR 待建** | XIRR 衡量"我的钱赚了多少"，TWR 衡量"我的选股能力"。TWR 需要每日净值序列，依赖 ROADMAP #6，字段已留、暂为 `null` |
 | 未录入金时的现金 | **整个现金账本按不存在处理** | 只有交易流水时算出来的"余额"是负的买卖净额，不是真实余额。见 4.5 的 `tracked` |
 | 录入方式 | **手动表单 + 嘉信 CSV 命令行导入** | 导入页与 HTTP 导入接口待实现，见 ROADMAP #1 |
-| 资产类型 | 只有股票 | 数据模型预留了扩展位。期权见 ROADMAP #5（它与本模型有乘数、可负持仓等四处正面冲突），其他资产类型见 ROADMAP #8 |
+| 资产类型 | 股票 + 单腿多头美股期权 | 期权为单腿多头 MVP，已全栈交付；不支持卖出开仓、负持仓、`ASSIGN`、保证金或组合策略 |
 
 ---
 
@@ -60,18 +60,29 @@
 | 字段 | 说明 | 约束 |
 |---|---|---|
 | `platformId` | 发生在哪个平台 | 必填，外键 |
-| `symbol` | 股票代码 | 必填，统一转大写存储 |
-| `type` | `BUY` / `SELL` / `DIVIDEND` / `EQUITY_AWARD` / `SPLIT` | 必填 |
+| `symbol` | 股票代码或严格 21 字符 OCC 期权代码 | 必填，统一转大写存储；OCC 代码保留根代码后的填充空格 |
+| `type` | `BUY` / `SELL` / `DIVIDEND` / `EQUITY_AWARD` / `SPLIT` / `EXPIRE` / `EXERCISE` | 必填 |
 | `tradeDate` | 交易日期 `YYYY-MM-DD`；分红填**除权日**，拆合股填**生效日** | 必填。不存时分秒——同日多笔按录入顺序（`id`）排序 |
-| `quantity` | 股数；分红填**除权日的持股数**；拆合股填**换股比例** | > 0。4:1 拆股存 4，1:10 合股存 0.1 |
-| `price` | **每股**成交价；分红填**每股股息**；拆合股固定为 0 | ≥ 0 |
-| `fee` | 本笔费用合计；分红填**预扣税**；拆合股固定为 0 | ≥ 0，默认 0。不区分明细 |
+| `quantity` | 股票为股数、期权为张数；分红填**除权日的持股数**；拆合股填**换股比例** | > 0；标准美股期权必须为整数张。4:1 拆股存 4，1:10 合股存 0.1 |
+| `price` | 股票为**每股**成交价，期权为**每股权利金**；分红填**每股股息**；拆合股与期权终结事件固定为 0 | ≥ 0 |
+| `fee` | 本笔费用合计；分红填**预扣税**；拆合股与期权终结事件固定为 0 | ≥ 0，默认 0。不区分明细 |
 | `note` | 备注 | 可选 |
 
 > **为什么日期只到天**：券商导出的成交记录粒度不一，有的只有日期。同一天内的先后顺序对加权平均成本的影响极小（除非当天既买又卖），用录入顺序兜底即可。
 
 > **分红为什么复用现有字段而不加 `gross_amount` / `tax`**：`quantity × price` 就是税前总额，再减 `fee` 就是税后到手，含税与税后两个口径都能推出来，不需要额外的列。代价是这三个字段在分红语境下换了含义，所以表单、流水表头、错误文案都按类型切换措辞（「成交价」→「每股股息」，「费用」→「预扣税」）。
 > 校验上多一条：分红的预扣税不得超过税前总额（否则到手为负），违反返回 422。
+
+### 3.2.1 单腿多头期权
+
+期权合约用 OCC 标准代码作为 `symbol`，例如 `AAPL  260116C00150000`。`instruments`
+表同时保存 `asset_class`、`multiplier`、`underlying_symbol`、`expiry`、`strike`、
+`option_right`；API 使用对应的 camelCase 字段。标准美股期权的乘数固定为 100，股票为 1。
+
+- `BUY` 买入开仓或加仓，`SELL` 卖出平仓；卖出数量不能超过当时持仓
+- `EXPIRE` / `EXERCISE` 按 `quantity` 终结部分或全部合约，且 `price`、`fee` 必须为 0
+- 终结事件只能用于严格 OCC 合约；期权不接受分红、股权激励或拆股事件
+- 通用交易接口直接接收 OCC 机器码。界面上用户不接触这串码：填正股、到期日、行权价、Call/Put 四项，代码由前端拼出（见第 7 节）
 
 ### 3.3 资金流水（CashFlow）
 
@@ -96,7 +107,7 @@
 
 ### 3.4 持仓（Position / Lot）— 派生，不落库
 
-持仓在 **(股票代码, 平台)** 这个粒度上计算，称为一个 lot。展示时再按股票代码跨平台合并。
+持仓在 **(标的代码, 平台)** 这个粒度上计算，称为一个 lot。展示时再按标的代码跨平台合并。
 
 ### 3.5 行情（Quote）
 
@@ -112,18 +123,18 @@
 
 每个 lot 维护四个数：
 
-- `quantity` — 当前持股数
+- `quantity` — 当前持仓数量（股票为股数、期权为张数）
 - `costBasis` — 当前持仓的**总成本**（含买入费用）
 - `realizedPnl` — 累计已实现**价差**盈亏（不含分红）
 - `dividendIncome` — 累计**税后**分红（另有 `dividendIncomeTtm`，只统计近 12 个月，用于算股息率）
 
-派生量：`avgCost = costBasis / quantity`（加权平均成本，含费用）
+派生量：`avgCost = costBasis / (quantity × multiplier)`（加权平均成本，含费用，并与报价同单位）
 
 ### 4.2 买入
 
 ```
 quantity  += q
-costBasis += q × price + fee
+costBasis += q × price × multiplier + fee
 ```
 
 **买入费用计入成本**。买 10 股 @200 花费 1 元佣金，成本基数是 2001，均价 200.1。
@@ -131,13 +142,13 @@ costBasis += q × price + fee
 ### 4.3 卖出
 
 ```
-avgCost      = costBasis / quantity          ← 卖出前的均价
-realizedPnl += q × price − fee − avgCost × q
-costBasis   −= avgCost × q
+closedCost   = costBasis × q / quantity
+realizedPnl += q × price × multiplier − fee − closedCost
+costBasis   −= closedCost
 quantity    −= q
 ```
 
-**卖出费用抵减已实现收益**，不影响剩余持仓的均价。这是加权平均法的关键性质：**卖出不改变剩余股票的成本价**。
+**卖出费用抵减已实现收益**，不影响剩余持仓的均价。这是加权平均法的关键性质：**卖出不改变剩余持仓的成本价**。
 
 ### 4.4 现金分红
 
@@ -196,6 +207,12 @@ costBasis  不变
 price` 得到的 0 是伪数字，不是「这笔花了 0 元」。日期列在此类型下是**生效日**、数量列是
 **换股比例**，两个改了含义的格子把名字印在格内。
 
+### 4.4.2 期权到期与行权
+
+`EXPIRE` 与 `EXERCISE` 都按终结张数占当前持仓的比例核销剩余成本，并把该成本计入
+`realizedPnl` 的亏损；两者都不产生现金。行权后的正股买卖由用户另录一笔 `BUY` / `SELL`，
+第一版不把期权权利金滚入正股成本。终结数量同样参加全量重放，不能超过事件发生时的持仓。
+
 ### 4.5 现金余额与收益率
 
 现金余额和收益率**全部是推导出来的**，一个数都不落库——和持仓走的是同一套流水驱动模型。实现在 `server/src/domain/returns.ts`。
@@ -206,10 +223,12 @@ price` 得到的 0 是伪数字，不是「这笔花了 0 元」。日期列在�
 现金余额 = 入金 − 出金 + 利息 − 账户费用          ← 来自 cash_flows
          − 买入支出 + 卖出到手 + 分红到手          ← 来自 transactions
 
-其中  买入支出 = Σ (quantity × price + fee)
-      卖出到手 = Σ (quantity × price − fee)
+其中  买入支出 = Σ (quantity × price × multiplier + fee)
+      卖出到手 = Σ (quantity × price × multiplier − fee)
       分红到手 = Σ (quantity × price − fee)
 ```
+
+`EXPIRE` / `EXERCISE` 不改变现金余额；分红是股票事件，不使用合约乘数。
 
 后三项**不需要用户录入**，它们已经在交易流水里了。资金页把这七项一行行摊开显示，就是为了拿去和券商账户对账——对不上时能一眼看出是哪一项漏了。
 
@@ -292,7 +311,7 @@ TWR       —— 我的选股能力，剔除入金时点的影响。需要每日
 ```
 合并 quantity  = Σ 各平台 quantity
 合并 costBasis = Σ 各平台 costBasis
-合并 avgCost   = 合并 costBasis / 合并 quantity     ← 必须重算，不能对各平台均价取平均
+合并 avgCost   = 合并 costBasis / (合并 quantity × multiplier) ← 必须重算，不能对各平台均价取平均
 合并 realizedPnl    = Σ 各平台 realizedPnl
 合并 dividendIncome = Σ 各平台 dividendIncome
 ```
@@ -300,16 +319,16 @@ TWR       —— 我的选股能力，剔除入金时点的影响。需要每日
 ### 4.8 市值与盈亏
 
 ```
-marketValue      = quantity × price
+marketValue      = quantity × price × multiplier
 unrealizedPnl    = marketValue − costBasis
 unrealizedPnlPct = unrealizedPnl / costBasis
-dayChange        = (price − prevClose) × quantity
+dayChange        = (price − prevClose) × quantity × multiplier
 dayChangePct     = (price − prevClose) / prevClose
 weight           = 该标的市值 / 组合总市值
 totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回报
 ```
 
-组合层的 `realizedPnl` 与 `dividendIncome` **都包含已清仓标的**——否则卖光的股票的收益和它历史上收到的分红会凭空消失。
+组合层的 `realizedPnl` 与 `dividendIncome` **都包含已清仓标的**——否则清仓标的的收益和它历史上收到的分红会凭空消失。
 
 ### 4.9 边界规则
 
@@ -321,7 +340,7 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 | 清仓（quantity 归零） | `costBasis` 一并归零，`realizedPnl` 与 `dividendIncome` 保留。该标的进入「已清仓」列表，总览默认隐藏、可切换显示 |
 | 只有分红、从没买过的标的 | 不产生持仓行，但分红仍计入组合的累计分红与总回报 |
 | 浮点残留 | `quantity < 1e-9` 视为 0。避免 `0.1 + 0.2 − 0.3` 留下 `5.5e-17` 股 |
-| 取不到行情 | `marketValue` 为 `null`（不是 0），该标的不计入总市值，总览顶部提示「部分标的暂时取不到行情」。此时该行的**总回报也是 `null`**，不显示一个只算了一半的数 |
+| 取不到行情 | `marketValue` 为 `null`（不是 0），该标的不计入组合/平台级市值、成本和浮动盈亏，总览顶部提示「部分标的暂时取不到行情」。行级仍保留真实成本，但浮动盈亏与总回报为 `null`，避免把缺价误报成亏损 100% |
 | 除数为 0（如成本为 0 算收益率） | 返回 `null` 而非 `Infinity`/`NaN`，前端显示 `—` |
 
 ### 4.10 卖出超量校验必须**全量重放**
@@ -365,7 +384,7 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 | `Wire Sent` | `WITHDRAW` | |
 | `Credit Interest` / `Bank Interest` | `INTEREST` | |
 | `Service Fee` / `Wire Sent Fee` / `ADR Mgmt Fee` | `FEE` | |
-| 其他（包括尚未适配的拆股、期权、转仓……） | **不导入，逐行列出** | 拆股虽已可由后端 API 记录，嘉信适配器尚未自动翻译该行 |
+| 其他（包括尚未适配的拆股、期权、转仓……） | **不导入，逐行列出** | 拆股与期权都能在界面上手工录入，但嘉信适配器尚未自动翻译；即使普通 `Buy` / `Sell` 行携带 OCC 代码也会明确跳过，避免误按股票乘数入库 |
 
 **识别用表头，不用文件名**：文件名是用户可以随手改的，表头是导出程序写的。
 
@@ -443,7 +462,7 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 ### 5.2 缓存与刷新
 
 - 缓存有效期 **15 分钟**，在此期间读接口直接用缓存
-- `POST /api/quotes/refresh` 强制刷新全部持仓标的
+- `POST /api/quotes/refresh` 强制刷新全部股票标的
 - 抓取并发上限 4
 - **单个标的失败不影响整体**：回退到上次缓存价，响应带 `stale: true`，前端显示「行情过期」标签
 
@@ -451,7 +470,8 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 
 - `manual_price` 非空时**始终优先**，且跳过自动抓取
 - 前端明确标注「手动价」标签
-- 一键清除，恢复自动抓取
+- 一键清除；股票恢复自动抓取。**期权不提供这个按钮**：它没有可恢复的自动来源，清掉就只剩缺价
+- 期权只允许手动价，响应保留 `manualSetAt`（界面把它印在合约名下方）；未设置时返回缺价，OCC 代码不会发送给 CNBC / Nasdaq
 
 ---
 
@@ -463,10 +483,10 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 | POST | `/api/platforms` | 新建（重名 409） |
 | PATCH | `/api/platforms/:id` | 改名 / 备注 |
 | DELETE | `/api/platforms/:id` | 有流水时 409 |
-| GET | `/api/transactions` | `?symbol=&platformId=&type=&from=&to=&limit=&offset=` 倒序；支持全部交易类型（含 `SPLIT`） |
-| POST | `/api/transactions` | 新建，含超量校验 |
+| GET | `/api/transactions` | `?symbol=&platformId=&type=&from=&to=&limit=&offset=` 倒序；支持全部交易类型（含 `SPLIT` / `EXPIRE` / `EXERCISE`） |
+| POST | `/api/transactions` | 新建，含超量校验；期权传 OCC 机器码 |
 | POST | `/api/transactions/split` | `{ symbol, tradeDate, ratio, note? }`，对生效日持仓平台原子批量写入 `SPLIT` |
-| PATCH | `/api/transactions/:id` | 修改，含超量校验 |
+| PATCH | `/api/transactions/:id` | 修改，含超量校验；期权传 OCC 机器码 |
 | DELETE | `/api/transactions/:id` | 删除，含超量校验（删买入可能让后续卖出失效） |
 | GET | `/api/transactions/available` | `?symbol=&platformId=&tradeDate=` 可卖股数，给表单做实时提示 |
 | GET | `/api/cash-flows` | `?platformId=&type=&from=&to=&limit=&offset=` 倒序，`type` 可取 `DEPOSIT`/`WITHDRAW`/`INTEREST`/`FEE` |
@@ -476,7 +496,7 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 | GET | `/api/cash-flows/overview` | 现金账本明细 + 三种收益率 + 各平台现金与总资产。会取行情（走缓存） |
 | GET | `/api/portfolio` | `?refresh=1` 总览 + 持仓 + 平台分布 |
 | POST | `/api/quotes/refresh` | 强制刷新行情 |
-| PUT | `/api/quotes/:symbol/manual` | `{ price }` 设手动价 |
+| PUT | `/api/quotes/:symbol/manual` | `{ price }` 设手动价，路径可使用 URL 编码后的 OCC 机器码 |
 | DELETE | `/api/quotes/:symbol/manual` | 取消手动价 |
 | GET | `/api/symbols/search` | `?q=` 代码联想 |
 | GET | `/api/health` | 健康检查，返回数据文件路径 |
@@ -489,9 +509,9 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 
 四个页面：
 
-**总览** — 顶部一块总览面板：左边是最大的那个数（录过资金流水时是**总资产**，下方摆出「持仓 + 现金」两个加数；没录过时退回**总市值**，不摆等式），配今日涨跌、成本与持仓数；右边是一条加法等式「总回报 = 浮动盈亏 + 已实现盈亏 + 累计分红」。下方是持仓表（代码、名称、股数、成本价、现价、市值、浮动盈亏、累计分红、今日涨跌、占比），点击行展开该标的在各平台的分布；右侧平台市值占比条形图；右上角刷新按钮与「行情更新于」时间戳；现价可直接点击改为手动价，一键还原。
+**总览** — 顶部一块总览面板：左边是最大的那个数（录过资金流水时是**总资产**，下方摆出「持仓 + 现金」两个加数；没录过时退回**总市值**，不摆等式），配今日涨跌、成本与持仓数；右边是一条加法等式「总回报 = 浮动盈亏 + 已实现盈亏 + 累计分红」。下方是持仓表（代码、名称、股数、成本价、现价、市值、浮动盈亏、累计分红、今日涨跌、占比），点击行展开该标的在各平台的分布；持有期权时下方另起一块**期权持仓**表（合约、张数、成本价、现价、市值、浮动盈亏、到期、占比）；右侧平台市值占比条形图；右上角刷新按钮与「行情更新于」时间戳；现价可直接点击改为手动价，一键还原。
 
-**交易流水** — 按代码 / 平台 / 类型（买入 / 卖出 / 分红 / 股权激励 / 拆股合股）/ 日期区间筛选；右上角两个按钮：「拆股 / 合股」（次要）与「新增交易」（主操作）；新增与编辑弹窗（代码带联想并自动带出公司名，卖出时实时提示当前可卖股数，实时显示本次支出/到手金额）；行内编辑与删除。
+**交易流水** — 按代码 / 平台 / 类型（买入 / 卖出 / 分红 / 股权激励 / 拆股合股 / 到期作废 / 行权）/ 日期区间筛选；右上角三个按钮：「拆股 / 合股」与「期权」（次要）与「新增交易」（主操作）；新增与编辑弹窗（代码带联想并自动带出公司名，卖出时实时提示当前可卖股数，实时显示本次支出/到手金额）；行内编辑与删除。
 
 **资金** — 与总览同一套面板结构：左边总资产及其两个加数、净入金与净收益；右边三个收益率并列（XIRR / 简单收益率 / TWR），**每个都强制带一句"它衡量的是什么"**。下方左侧是资金流水表（可按平台筛选，增删改），右侧上方是「现金余额怎么来的」逐项账本（七行加一行合计，用于和券商账户对账），下方是各平台的现金与总资产。
 
@@ -512,6 +532,16 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 - 类型标签用**中性描边**档（股权激励是中性实心，两者会同列出现）。同分红与资金流水的理由：拆合股没有方向，涂红绿会在将来切换绿涨红跌时翻错
 - 批量写入后用一条 `role="status"` 提示说明「已为 N 个平台创建记录」——刷新后流水里就只是普通几行，不说的话用户无从确认每个平台都记上了
 - **编辑与删除只作用于当前这一笔**，弹窗与删除确认都必须点名平台并说明不会同步其他平台
+
+**期权相关的界面约定**：
+
+- **机器码不进界面**：库里存的是 21 字符 OCC 代码（`AAPL  260116C00150000`），所有展示位置——持仓表、流水表、表单预览、删除确认、`aria-label`——一律走同一个格式化函数换成 `AAPL $150 Call 01/16/26`。没有人能从机器码一眼读出这是哪只票、什么价、什么时候到期
+- **独立入口，理由同拆合股**：合约的「标的」是正股 + 到期日 + 行权价 + 认购/认沽四个字段，一个代码输入框装不下；到期和行权还没有价格与费用。表单里用户只填这四项，OCC 代码由前端拼出来并实时预览合约名，拼不出来当场提示而不是等后端回 422
+- **总览拆成两块表，不与股票混排**：数量单位是张不是股，成本价和现价都按每股权利金报价（1 张 = 100 股），分红和今日涨跌两列对期权结构性为空，还多一个股票没有的到期日。混排的结果是两种行互相解释不通
+- **张数与每股权利金必须写出单位**：同一列里股票的 `$200.50` 和期权的 `$5.00` 差着一个 100 倍的乘数，金额列漏乘 `multiplier` 会把 $500 显示成 $5——这是全站唯一一处「不报错但数字全错」的地方，所以期权表下方常驻一句口径说明
+- **临期分两档**：到期日 ≤ 7 天的未平仓合约给「临近到期」标签 + 到期列换色 + 「还剩 N 天」；已过期仍未平仓重一档，因为它是**待办**而不是提醒——到期不会自动平仓，区块顶部直接说明要去流水页录到期作废或行权。已了结的合约不再倒计时
+- 临期用**警示橙**而不是红绿：橙表达的是「这条数据有时效」，涂红会被读成亏损。到期作废与行权的类型标签走**中性描边**档，同拆合股的理由——亏损是结果不是方向
+- **期权不显示「恢复自动抓取」**：它没有可恢复的自动来源，点下去只会把唯一的价格清成空白。手动价的更新时间直接印在合约名下方——对一个没有行情源的标的，这个时间戳就是那个数字的全部可信度
 
 **资金相关的界面约定**：
 
@@ -536,7 +566,7 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 
 **数据库访问全部收在 `server/src/db/index.ts` 一个文件**，换驱动（如降级到 Node 22 内置的 `node:sqlite`）只需改这一处。
 
-**迁移**：`server/src/db/migrations/*.sql` 按文件名顺序执行，已执行的记录在 `_migrations` 表，每个文件在事务中运行。目前到 `005_split.sql`。
+**迁移**：`server/src/db/migrations/*.sql` 按文件名顺序执行，已执行的记录在 `_migrations` 表，每个文件在事务中运行。目前到 `006_options.sql`。
 
 ---
 
@@ -555,22 +585,25 @@ totalPnl         = unrealizedPnl + realizedPnl + dividendIncome     ← 总回�
 - ✅ XIRR 与简单收益率（TWR 待 ROADMAP #6）
 - ✅ 自动行情抓取（CNBC + Nasdaq 降级）、15 分钟缓存、失败回退
 - ✅ 手动价覆盖与还原
+- ✅ 单腿多头期权：OCC 解析、100 倍乘数、`BUY` / `SELL` / `EXPIRE` / `EXERCISE`、持仓与现金计算、手动估值及行情隔离
+- ✅ 期权界面：合约四要素表单（不暴露 OCC 机器码）、可读合约名、总览独立持仓区块、手动价更新时间、到期倒计时与临期/过期提醒
+- ⏳ Schwab 期权导入待实现（缺真实样本，见 ROADMAP #1）
 - ✅ 代码联想
 - ✅ 总览 / 流水 / 资金 / 平台四个页面，深浅双主题
 - ✅ 嘉信理财 CSV 导入（命令行，含分红税配对、去重、对账；前端导入页见 ROADMAP #1）
 - ✅ 可重建的演示数据（`npm run seed:demo` → `data/demo.db`，与真实库隔离）
 - ✅ 生产构建，单进程同时提供 API 与前端静态文件
-- ✅ 94 个单元测试（成本核算 / 分红 / 股权激励 / 拆股合股 / 超量校验 / 现金账本 / XIRR / 导入适配）
+- ✅ 股票回归及期权领域、迁移与 API 集成测试全部通过
 
 ### 未来范围
 
-见 [ROADMAP.md](./ROADMAP.md)，共 13 条（#2 现金分红、#3 拆股合股、#4 现金流水与真实收益率已交付，#1 券商导入部分交付），每条含背景、涉及改动、验收标准，可作为独立任务开工。已交付条目的原文与「实际做法 / 没做的」移到了 [ROADMAP_ARCHIVED.md](./ROADMAP_ARCHIVED.md)，编号不变。
+见 [ROADMAP.md](./ROADMAP.md)，共 13 条（#2 现金分红、#3 拆股合股、#4 现金流水与真实收益率已交付，#1 券商导入与 #5 期权部分交付——#5 只剩嘉信期权导入），每条含背景、涉及改动、验收标准，可作为独立任务开工。已交付条目的原文与「实际做法 / 没做的」移到了 [ROADMAP_ARCHIVED.md](./ROADMAP_ARCHIVED.md)，编号不变。
 
 ---
 
 ## 10. 数据安全
 
 - 数据文件位于仓库下 `data/portfolio.db`，已加入 `.gitignore`
-- 不上传任何数据到外部服务，只有行情抓取会向 CNBC / Nasdaq 发出请求，请求内容仅包含**股票代码**（不含持仓数量、成本等任何个人信息）
+- 不上传任何数据到外部服务，只有行情抓取会向 CNBC / Nasdaq 发出请求，请求内容仅包含**股票代码**（不含 OCC 期权代码、持仓数量、成本等任何个人信息）
 - 服务默认监听 `localhost`
 - 备份 = 复制 `data/` 目录（需同时复制 `-wal` / `-shm` 文件，或先停止服务）

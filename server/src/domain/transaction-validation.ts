@@ -29,5 +29,11 @@ export function validateTransactionInput<T extends ValidatableTransaction>(input
   if (input.type === 'SPLIT' && input.fee !== 0) {
     throw unprocessable('拆股/合股不产生交易费用，费用必须为 0')
   }
+  if ((input.type === 'EXPIRE' || input.type === 'EXERCISE') && input.price !== 0) {
+    throw unprocessable('期权到期或行权事件不产生成交价格，价格必须为 0')
+  }
+  if ((input.type === 'EXPIRE' || input.type === 'EXERCISE') && input.fee !== 0) {
+    throw unprocessable('期权到期或行权事件不产生交易费用，费用必须为 0')
+  }
   return input
 }

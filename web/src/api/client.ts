@@ -86,9 +86,15 @@ export const api = {
   updateTransaction: (id: number, input: TransactionInput) =>
     request<Transaction>(`/transactions/${id}`, { method: 'PATCH', body: body(input) }),
   deleteTransaction: (id: number) => request<void>(`/transactions/${id}`, { method: 'DELETE' }),
-  availableQuantity: (symbol: string, platformId: number, tradeDate?: string) => {
+  availableQuantity: (
+    symbol: string,
+    platformId: number,
+    tradeDate?: string,
+    excludeId?: number,
+  ) => {
     const qs = new URLSearchParams({ symbol, platformId: String(platformId) })
     if (tradeDate) qs.set('tradeDate', tradeDate)
+    if (excludeId !== undefined) qs.set('excludeId', String(excludeId))
     return request<{ symbol: string; platformId: number; available: number }>(
       `/transactions/available?${qs}`,
     )

@@ -52,6 +52,7 @@ const { insertTransaction } = await import('../server/src/repo/transactions.ts')
 const { insertCashFlow } = await import('../server/src/repo/cash-flows.ts')
 const { upsertInstrument } = await import('../server/src/repo/instruments.ts')
 const { setManualPrice } = await import('../server/src/services/quotes.ts')
+const { buildOccSymbol } = await import('../server/src/domain/options.ts')
 
 migrate()
 
@@ -61,6 +62,13 @@ function monthsAgo(n: number, dayOfMonth?: number): string {
   d.setDate(1) // 先归到 1 号，避免 3 月 31 日减一个月落到 3 月 3 日
   d.setMonth(d.getMonth() - n)
   d.setDate(dayOfMonth ?? 15)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** N 天后的今天，负数表示 N 天前。期权到期日要精确到天，按月取整不够用。 */
+function daysFromToday(n: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() + n)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
@@ -124,7 +132,67 @@ for (const t of trades) {
   })
 }
 
-/** 资金流水：覆盖四种类型，且入金分散在不同时点，让 XIRR 有意义 */
+/**
+ * 期权演示合约，全部记在盈透（那个账户的备注就是「美股期权与打新」）。
+ * 四张合约各覆盖一种展示状态：
+ *   AAPL   远期未到期            → 普通期权持仓，权利金浮盈
+ *   NVDA   7 天内到期            → 临期标签与「还剩 N 天」倒计时
+ *   TSLA   已过到期日但还挂着    → 「到期不会自动平仓」的整块提醒
+ *   MSFT   已录到期作废          → 已清仓列表，权利金全额计入已实现亏损
+ *
+ * **到期日按天算而不是按月**：临期高亮的阈值是 7 天，用 monthsAgo 那种按月取整的
+ * 日期根本落不进这个窗口，演示库里就永远看不到这个状态。
+ *
+ * 价格同样写死手动价，但理由和股票那批不一样：股票是为了截图数字稳定，期权是
+ * 产品本身就不抓期权行情——手动价是它唯一的估值来源。
+ */
+const contracts = {
+  aapl: { underlyingSymbol: 'AAPL', expiry: daysFromToday(120), strike: 340, optionRight: 'CALL' },
+  nvda: { underlyingSymbol: 'NVDA', expiry: daysFromToday(5), strike: 210, optionRight: 'CALL' },
+  tsla: { underlyingSymbol: 'TSLA', expiry: daysFromToday(-4), strike: 300, optionRight: 'PUT' },
+  msft: { underlyingSymbol: 'MSFT', expiry: daysFromToday(-40), strike: 400, optionRight: 'CALL' },
+} as const
+
+const occ = Object.fromEntries(
+  Object.entries(contracts).map(([key, c]) => [key, buildOccSymbol(c)]),
+) as Record<keyof typeof contracts, string>
+
+// 张数、价格都按「每股权利金」记：1 张 = 100 股，成本是这里填的数的 100 倍
+const optionTrades = [
+  { s: occ.aapl, t: 'BUY', d: monthsAgo(3, 8), q: 2, price: 12.5, fee: 2.6 },
+  { s: occ.nvda, t: 'BUY', d: monthsAgo(2, 12), q: 3, price: 9.2, fee: 3.9 },
+  { s: occ.tsla, t: 'BUY', d: monthsAgo(2, 20), q: 1, price: 7.8, fee: 1.3 },
+  { s: occ.msft, t: 'BUY', d: monthsAgo(5, 6), q: 2, price: 6, fee: 2.6 },
+  // 到期作废：张数归零，剩余权利金全部转成已实现亏损，且不产生现金
+  { s: occ.msft, t: 'EXPIRE', d: contracts.msft.expiry, q: 2, price: 0, fee: 0 },
+] as const
+
+for (const t of optionTrades) {
+  insertTransaction({
+    platformId: platforms.ibkr.id,
+    symbol: t.s,
+    type: t.t,
+    tradeDate: t.d,
+    quantity: t.q,
+    price: t.price,
+    fee: t.fee,
+    note: null,
+  })
+}
+
+// 到期作废的那张不设价：它已经了结，一个现价只会让人以为还能卖
+setManualPrice(occ.aapl, 18.4)
+setManualPrice(occ.nvda, 2.15)
+setManualPrice(occ.tsla, 0.35)
+
+/**
+ * 资金流水：覆盖四种类型，且入金分散在不同时点，让 XIRR 有意义。
+ *
+ * **每个平台的余额在整条时间线上都不能变负**：一旦有一刻是负的，后端会判定
+ * 「已录流水不足以重建现金」，整个现金账本降级成不存在——首页最大的那个数字
+ * 从总资产退回总市值，资金页的收益率全部失效。加期权那批流水时，盈透一度支出
+ * 超过入金，所以有了下面这笔 monthsAgo(6) 的入金。
+ */
 const cash = [
   { p: platforms.ibkr, t: 'DEPOSIT', a: 20000, d: monthsAgo(30, 1), n: '开户首笔' },
   { p: platforms.futu, t: 'DEPOSIT', a: 45000, d: monthsAgo(29, 1), n: '年终奖' },
@@ -134,6 +202,7 @@ const cash = [
   { p: platforms.ibkr, t: 'DEPOSIT', a: 18000, d: monthsAgo(15, 10), n: '加仓资金' },
   { p: platforms.futu, t: 'INTEREST', a: 128.4, d: monthsAgo(12, 30), n: '闲置资金利息' },
   { p: platforms.ibkr, t: 'FEE', a: 25, d: monthsAgo(12, 1), n: '汇款手续费' },
+  { p: platforms.ibkr, t: 'DEPOSIT', a: 10000, d: monthsAgo(6, 3), n: '期权账户资金' },
   { p: platforms.tiger, t: 'WITHDRAW', a: 15000, d: monthsAgo(4, 2), n: '取出付首付' },
   { p: platforms.futu, t: 'INTEREST', a: 96.2, d: monthsAgo(1, 30), n: null },
 ] as const

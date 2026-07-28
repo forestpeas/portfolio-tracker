@@ -1,4 +1,5 @@
 import { badRequest } from './http-error.js'
+import { parseOccSymbol } from '../domain/options.js'
 
 export function requireString(v: unknown, field: string, maxLen = 200): string {
   if (typeof v !== 'string' || v.trim() === '') {
@@ -73,6 +74,16 @@ export function normalizeSymbol(v: unknown, field = '股票代码'): string {
     throw badRequest(`${field} 含有非法字符`)
   }
   return s
+}
+
+/**
+ * 接受普通股票代码或固定 21 字符的 OCC 期权代码。
+ * OCC 根代码中的填充空格是机器码的一部分，不能像普通输入空白一样删掉。
+ */
+export function normalizeInstrumentSymbol(v: unknown, field = '标的代码'): string {
+  const s = requireString(v, field, 24).toUpperCase()
+  if (parseOccSymbol(s)) return s
+  return normalizeSymbol(s, field)
 }
 
 export function requireEnum<T extends string>(v: unknown, field: string, allowed: readonly T[]): T {

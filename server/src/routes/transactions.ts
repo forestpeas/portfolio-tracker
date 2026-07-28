@@ -14,10 +14,12 @@ import {
 } from '../repo/transactions.js'
 import { ensureInstrumentMeta } from '../services/quotes.js'
 import { getInstrument } from '../repo/instruments.js'
+import { parseOccSymbol } from '../domain/options.js'
 import { asyncHandler } from '../util/async-handler.js'
 import { db } from '../db/index.js'
 import { unprocessable } from '../util/http-error.js'
 import {
+  normalizeInstrumentSymbol,
   normalizeSymbol,
   optionalDate,
   optionalNumber,
@@ -30,14 +32,22 @@ import {
 
 export const transactionsRouter = Router()
 
-const TX_TYPES = ['BUY', 'SELL', 'DIVIDEND', 'EQUITY_AWARD', 'SPLIT'] as const
+const TX_TYPES = [
+  'BUY',
+  'SELL',
+  'DIVIDEND',
+  'EQUITY_AWARD',
+  'SPLIT',
+  'EXPIRE',
+  'EXERCISE',
+] as const
 
 function parseBody(body: unknown): TxInput {
   const b = (body ?? {}) as Record<string, unknown>
   const type = requireEnum<TransactionType>(b.type, '交易方向', TX_TYPES)
   return validateTransactionInput({
     platformId: requireId(b.platformId, '平台'),
-    symbol: normalizeSymbol(b.symbol),
+    symbol: normalizeInstrumentSymbol(b.symbol),
     type,
     tradeDate: requireDate(b.tradeDate, fieldNames(type).date),
     quantity: requireNumber(b.quantity, fieldNames(type).quantity, { exclusiveMin: 0 }),
@@ -56,11 +66,30 @@ function fieldNames(type: TransactionType) {
   const dividend = type === 'DIVIDEND'
   const award = type === 'EQUITY_AWARD'
   const split = type === 'SPLIT'
+  const terminal = type === 'EXPIRE' || type === 'EXERCISE'
   return {
-    date: dividend ? '除权日' : award ? '归属日' : split ? '生效日' : '交易日期',
-    quantity: dividend ? '除权日持股数' : award ? '到账股数' : split ? '拆股/合股比例' : '数量',
-    price: dividend ? '每股股息' : award ? '归属日每股公允价值' : split ? '价格（拆股/合股必须为 0）' : '价格',
-    fee: dividend ? '预扣税' : award ? '费用（股权激励必须为 0）' : split ? '费用（拆股/合股必须为 0）' : '费用',
+    date: dividend ? '除权日' : award ? '归属日' : split ? '生效日' : terminal ? '事件日期' : '交易日期',
+    quantity: dividend ? '除权日持股数' : award ? '到账股数' : split ? '拆股/合股比例' : terminal ? '终结张数' : '数量',
+    price: dividend ? '每股股息' : award ? '归属日每股公允价值' : split ? '价格（拆股/合股必须为 0）' : terminal ? '价格（到期/行权必须为 0）' : '价格',
+    fee: dividend ? '预扣税' : award ? '费用（股权激励必须为 0）' : split ? '费用（拆股/合股必须为 0）' : terminal ? '费用（到期/行权必须为 0）' : '费用',
+  }
+}
+
+function optionContract(symbol: string) {
+  return parseOccSymbol(symbol)
+}
+
+function assertTypeMatchesInstrument(input: Pick<TxInput, 'symbol' | 'type' | 'quantity'>): void {
+  const option = optionContract(input.symbol)
+  const terminal = input.type === 'EXPIRE' || input.type === 'EXERCISE'
+  if (terminal && !option) {
+    throw unprocessable('到期或行权事件只能用于标准 OCC 期权合约')
+  }
+  if (option && (input.type === 'DIVIDEND' || input.type === 'EQUITY_AWARD' || input.type === 'SPLIT')) {
+    throw unprocessable('期权合约不支持分红、股权激励或拆股事件')
+  }
+  if (option && !Number.isInteger(input.quantity)) {
+    throw unprocessable('标准美股期权必须按整张录入，张数不能包含小数')
   }
 }
 
@@ -77,10 +106,12 @@ function assertNoOversell(candidate: LotInput, excludeId?: number): void {
 
   const platform = requirePlatform(issue.platformId)
   const isThisOne = issue.transactionId === candidate.id
+  const unit = optionContract(issue.symbol) ? '张' : '股'
+  const action = candidate.type === 'EXPIRE' ? '到期数量' : candidate.type === 'EXERCISE' ? '行权数量' : '卖出数量'
   throw unprocessable(
     isThisOne
-      ? `卖出数量超过持仓：${issue.tradeDate} 在「${platform.name}」上 ${issue.symbol} 只有 ${issue.available} 股，无法卖出 ${issue.requested} 股`
-      : `此改动会让 ${issue.tradeDate} 在「${platform.name}」上的一笔 ${issue.symbol} 卖出记录失效（届时只剩 ${issue.available} 股，却要卖 ${issue.requested} 股）`,
+      ? `${action}超过持仓：${issue.tradeDate} 在「${platform.name}」上 ${issue.symbol} 只有 ${issue.available} ${unit}，无法处理 ${issue.requested} ${unit}`
+      : `此改动会让 ${issue.tradeDate} 在「${platform.name}」上的一笔 ${issue.symbol} 减仓记录失效（届时只剩 ${issue.available} ${unit}，却要处理 ${issue.requested} ${unit}）`,
     issue,
   )
 }
@@ -101,7 +132,7 @@ function assertSplitAppliesToHolding(candidate: LotInput, excludeId?: number): v
 transactionsRouter.get('/', (req, res) => {
   const q = req.query
   const result = listTransactions({
-    symbol: q.symbol ? normalizeSymbol(q.symbol) : undefined,
+    symbol: q.symbol ? normalizeInstrumentSymbol(q.symbol) : undefined,
     platformId: q.platformId ? requireId(q.platformId, '平台') : undefined,
     from: optionalDate(q.from, '起始日期'),
     to: optionalDate(q.to, '截止日期'),
@@ -114,13 +145,19 @@ transactionsRouter.get('/', (req, res) => {
 
 /** 表单实时提示：某平台某标的在指定日期时的可卖股数 */
 transactionsRouter.get('/available', (req, res) => {
-  const symbol = normalizeSymbol(req.query.symbol)
+  const symbol = normalizeInstrumentSymbol(req.query.symbol)
   const platformId = requireId(req.query.platformId, '平台')
   const onDate = optionalDate(req.query.tradeDate, '交易日期')
+  const excludeId = req.query.excludeId
+    ? requireId(req.query.excludeId, '排除的交易 ID')
+    : undefined
+  const transactions = excludeId === undefined
+    ? allLotInputs()
+    : allLotInputs().filter((transaction) => transaction.id !== excludeId)
   res.json({
     symbol,
     platformId,
-    available: availableQuantity(allLotInputs(), symbol, platformId, onDate),
+    available: availableQuantity(transactions, symbol, platformId, onDate),
   })
 })
 
@@ -186,6 +223,7 @@ transactionsRouter.post(
   asyncHandler(async (req, res) => {
     const input = parseBody(req.body)
     requirePlatform(input.platformId)
+    assertTypeMatchesInstrument(input)
     // id 用 Number.MAX_SAFE_INTEGER：同日排序时排在既有记录之后，与实际插入后一致
     const candidate = { ...input, id: Number.MAX_SAFE_INTEGER }
     assertSplitAppliesToHolding(candidate)
@@ -193,7 +231,7 @@ transactionsRouter.post(
 
     const created = insertTransaction(input)
     // 首次见到的代码补一次名称等元信息，失败不影响录入
-    if (!getInstrument(input.symbol)) {
+    if (!optionContract(input.symbol) && !getInstrument(input.symbol)) {
       await ensureInstrumentMeta(input.symbol).catch(() => {})
     }
     res.status(201).json(created)
@@ -208,7 +246,7 @@ transactionsRouter.patch('/:id', (req, res) => {
   const label = fieldNames(type)
   const merged: TxInput = validateTransactionInput({
     platformId: b.platformId === undefined ? existing.platformId : requireId(b.platformId, '平台'),
-    symbol: b.symbol === undefined ? existing.symbol : normalizeSymbol(b.symbol),
+    symbol: b.symbol === undefined ? existing.symbol : normalizeInstrumentSymbol(b.symbol),
     type,
     tradeDate: b.tradeDate === undefined ? existing.tradeDate : requireDate(b.tradeDate, label.date),
     quantity: b.quantity === undefined ? existing.quantity : requireNumber(b.quantity, label.quantity, { exclusiveMin: 0 }),
@@ -224,6 +262,7 @@ transactionsRouter.patch('/:id', (req, res) => {
     note: b.note === undefined ? existing.note : optionalString(b.note, '备注'),
   })
   requirePlatform(merged.platformId)
+  assertTypeMatchesInstrument(merged)
   // 把一笔买入改成分红同样会抽走股数，所以改成什么类型都要重放校验
   const candidate = { ...merged, id }
   assertSplitAppliesToHolding(candidate, id)
@@ -239,7 +278,7 @@ transactionsRouter.delete('/:id', (req, res) => {
   if (issue) {
     const platform = requirePlatform(issue.platformId)
     throw unprocessable(
-      `删除后会让 ${issue.tradeDate} 在「${platform.name}」上的一笔 ${issue.symbol} 卖出记录失效（届时只剩 ${issue.available} 股，却要卖 ${issue.requested} 股）`,
+      `删除后会让 ${issue.tradeDate} 在「${platform.name}」上的一笔 ${issue.symbol} 减仓记录失效（届时只剩 ${issue.available}，却要处理 ${issue.requested}）`,
       issue,
     )
   }

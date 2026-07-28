@@ -16,6 +16,7 @@
  *
  * 两处值得说明的地方见 buildDividends() 和 parse() 末尾的对账注释。
  */
+import { isOccSymbol } from '../../domain/options.js'
 import type { LotInput } from '../../domain/positions.js'
 import type {
   ImportAdapter,
@@ -118,6 +119,14 @@ function buildTrades(rows: readonly Row[], skipped: SkippedRow[]): ParsedTx[] {
 
     if (!r.symbol) {
       skipped.push({ srcLine: r.srcLine, raw: r.raw, reason: '买卖记录缺少股票代码' })
+      continue
+    }
+    if (isOccSymbol(r.symbol)) {
+      skipped.push({
+        srcLine: r.srcLine,
+        raw: r.raw,
+        reason: '期权成交暂不支持自动导入，请通过期权交易接口手工录入',
+      })
       continue
     }
     if (r.quantity === null || r.quantity <= 0) {
