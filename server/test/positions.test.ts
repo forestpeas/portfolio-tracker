@@ -183,6 +183,109 @@ test('availableQuantity 按日期截断', () => {
   close(availableQuantity(txs, 'AAPL', 1, '2026-01-01'), 0)
 })
 
+// --- 拆股 / 合股 ---
+
+test('4:1 拆股只放大股数，总成本不变且均价变为四分之一', () => {
+  const [lot] = buildLots([
+    tx({ type: 'BUY', quantity: 10, price: 200, tradeDate: '2026-01-02' }),
+    tx({ type: 'SPLIT', quantity: 4, price: 0, tradeDate: '2026-02-01' }),
+  ])
+  close(lot.quantity, 40)
+  close(lot.costBasis, 2000)
+  close(lot.avgCost, 50)
+  close(lot.totalBought, 10, '拆股不是买入，累计买入股数保持原始成交口径')
+})
+
+test('拆股前后买卖按事件时点重放，并联动超量校验', () => {
+  const transactions = [
+    tx({ type: 'BUY', quantity: 10, price: 200, tradeDate: '2026-01-02' }),
+    tx({ type: 'SELL', quantity: 2, price: 240, tradeDate: '2026-01-20' }),
+    tx({ type: 'SPLIT', quantity: 4, price: 0, tradeDate: '2026-02-01' }),
+    tx({ type: 'BUY', quantity: 8, price: 55, tradeDate: '2026-02-10' }),
+    tx({ type: 'SELL', quantity: 20, price: 60, tradeDate: '2026-03-01' }),
+  ]
+
+  assert.equal(findOversell(transactions), null)
+  close(availableQuantity(transactions, 'AAPL', 1, '2026-01-31'), 8)
+  close(availableQuantity(transactions, 'AAPL', 1, '2026-02-05'), 32)
+  close(availableQuantity(transactions, 'AAPL', 1), 20)
+
+  const [lot] = buildLots(transactions)
+  // 拆股前卖 2 股实现 80；拆股时剩余成本 1600，随后买入 8 股 @55，
+  // 卖出前共 40 股、成本 2040、均价 51，卖 20 股再实现 180。
+  close(lot.quantity, 20)
+  close(lot.costBasis, 1020)
+  close(lot.avgCost, 51)
+  close(lot.realizedPnl, 260)
+})
+
+test('拆股后的股数可卖；没有拆股事件时同一卖出会被判超量', () => {
+  const buy = tx({ type: 'BUY', quantity: 10, price: 200, tradeDate: '2026-01-02' })
+  const split = tx({ type: 'SPLIT', quantity: 4, price: 0, tradeDate: '2026-02-01' })
+  const sell = tx({ id: 99, type: 'SELL', quantity: 40, price: 60, tradeDate: '2026-03-01' })
+
+  assert.equal(findOversell([buy, split, sell]), null)
+  const issue = findOversell([buy, sell])
+  assert.ok(issue)
+  close(issue.available, 10)
+  close(issue.requested, 40)
+})
+
+test('拆股在生效日开盘前执行，同日已录入卖出仍按拆股后股数校验', () => {
+  const transactions = [
+    tx({ id: 1, type: 'BUY', quantity: 10, price: 200, tradeDate: '2026-01-02' }),
+    tx({ id: 2, type: 'SELL', quantity: 40, price: 60, tradeDate: '2026-02-01' }),
+    // 后补录导致 id 更大，但同日排序仍应把市场事件放到交易之前。
+    tx({ id: 3, type: 'SPLIT', quantity: 4, price: 0, tradeDate: '2026-02-01' }),
+  ]
+  assert.equal(findOversell(transactions), null)
+  close(availableQuantity(transactions, 'AAPL', 1, '2026-02-01'), 0)
+  close(buildLots(transactions)[0].realizedPnl, 400)
+})
+
+test('1:10 合股按 0.1 比例缩股，总成本保持不变', () => {
+  const transactions = [
+    tx({ type: 'BUY', quantity: 100, price: 8, tradeDate: '2026-01-02' }),
+    tx({ type: 'SPLIT', quantity: 0.1, price: 0, tradeDate: '2026-02-01' }),
+    tx({ type: 'SELL', quantity: 4, price: 90, tradeDate: '2026-03-01' }),
+  ]
+  assert.equal(findOversell(transactions), null)
+  const [lot] = buildLots(transactions)
+  close(lot.quantity, 6)
+  close(lot.avgCost, 80)
+  close(lot.costBasis, 480)
+  close(lot.realizedPnl, 40)
+})
+
+test('历史合股会使后续既有卖出超量时，整段重放能检出', () => {
+  const issue = findOversell([
+    tx({ type: 'BUY', quantity: 100, price: 8, tradeDate: '2026-01-02' }),
+    tx({ type: 'SPLIT', quantity: 0.1, price: 0, tradeDate: '2026-02-01' }),
+    tx({ id: 99, type: 'SELL', quantity: 20, price: 90, tradeDate: '2026-03-01' }),
+  ])
+  assert.ok(issue)
+  close(issue.available, 10)
+  close(issue.requested, 20)
+})
+
+test('在拆股日期之前补录买入，会自动进入后续拆股计算', () => {
+  const split = tx({ id: 20, type: 'SPLIT', quantity: 4, price: 0, tradeDate: '2026-02-01' })
+  const beforeBackfill = buildLots([
+    tx({ id: 10, type: 'BUY', quantity: 10, price: 200, tradeDate: '2026-01-02' }),
+    split,
+  ])[0]
+  const afterBackfill = buildLots([
+    tx({ id: 10, type: 'BUY', quantity: 10, price: 200, tradeDate: '2026-01-02' }),
+    split,
+    tx({ id: 30, type: 'BUY', quantity: 5, price: 160, tradeDate: '2026-01-15' }),
+  ])[0]
+
+  close(beforeBackfill.quantity, 40)
+  close(afterBackfill.quantity, 60)
+  close(afterBackfill.costBasis, 2800)
+  close(afterBackfill.avgCost, 2800 / 60)
+})
+
 // --- 现金分红 ---
 
 /** 固定 asOf，否则「近 12 个月」会随真实日期漂移，测试会在某天突然变红 */

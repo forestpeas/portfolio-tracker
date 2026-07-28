@@ -23,5 +23,11 @@ export function validateTransactionInput<T extends ValidatableTransaction>(input
       '股权激励入账不产生买入费用；如有税款，请在备注中记录，MVP 暂不单独核算税款',
     )
   }
+  if (input.type === 'SPLIT' && input.price !== 0) {
+    throw unprocessable('拆股/合股不产生成交价格，价格必须为 0')
+  }
+  if (input.type === 'SPLIT' && input.fee !== 0) {
+    throw unprocessable('拆股/合股不产生交易费用，费用必须为 0')
+  }
   return input
 }

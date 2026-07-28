@@ -23,3 +23,22 @@ test('合法股权激励可通过完整对象校验', () => {
   const input = { type: 'EQUITY_AWARD' as const, quantity: 10, price: 80, fee: 0 }
   assert.equal(validateTransactionInput(input), input)
 })
+
+test('拆股/合股只能携带比例，价格和费用必须为 0', () => {
+  const input = { type: 'SPLIT' as const, quantity: 4, price: 0, fee: 0 }
+  assert.equal(validateTransactionInput(input), input)
+  assert.throws(
+    () => validateTransactionInput({ ...input, price: 1 }),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.status === 422 &&
+      error.message === '拆股/合股不产生成交价格，价格必须为 0',
+  )
+  assert.throws(
+    () => validateTransactionInput({ ...input, fee: 1 }),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.status === 422 &&
+      error.message === '拆股/合股不产生交易费用，费用必须为 0',
+  )
+})

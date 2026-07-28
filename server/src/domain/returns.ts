@@ -35,7 +35,7 @@ const CASH_SIGN: Record<CashFlowType, 1 | -1> = {
 }
 
 export interface CashLedger {
-  /** 现金余额 = 入金 − 出金 + 利息 − 费用 − 买入支出 + 卖出到手 + 分红到手。股权激励不动现金。 */
+  /** 现金余额 = 入金 − 出金 + 利息 − 费用 − 买入支出 + 卖出到手 + 分红到手。股权激励与拆合股不动现金。 */
   balance: number
   deposit: number
   withdraw: number
@@ -75,7 +75,8 @@ function emptyLedger(): CashLedger {
  * 重放全部流水得出现金余额。
  *
  * 买卖和分红同样会动现金，但它们记在 transactions 里，不重复记进 cash_flows。
- * 股权激励是实物形式的外部投入，只增加持仓和成本，不改变券商现金余额。
+ * 股权激励是实物形式的外部投入，只增加持仓和成本，不改变券商现金余额；
+ * 拆股/合股只改变证券数量，同样不产生现金事件。
  * 两张表各记各的事实，余额是它们的和，任何一边都不存这个结论。
  */
 export function computeCashLedger(

@@ -72,7 +72,7 @@ function computedCash(txs: readonly ParsedTx[], cash: readonly ParsedCash[]): nu
     if (t.type === 'BUY') sum -= t.quantity * t.price + t.fee
     else if (t.type === 'SELL') sum += t.quantity * t.price - t.fee
     else if (t.type === 'DIVIDEND') sum += t.quantity * t.price - t.fee
-    // EQUITY_AWARD 是实物形式的收入，不改变券商现金，故现金影响为 0。
+    // EQUITY_AWARD 是实物形式的收入，SPLIT 只换股；两者现金影响均为 0。
   }
   for (const c of cash) {
     sum += c.type === 'DEPOSIT' || c.type === 'INTEREST' ? c.amount : -c.amount
@@ -143,6 +143,8 @@ export function planImport(platformId: number, parsed: ParseResult): CommitPlan 
       )
     } else if (t.type === 'EQUITY_AWARD' && (t.price <= 0 || t.fee !== 0)) {
       blockers.push(`源文件第 ${t.srcLine} 行的股权激励必须填写正数公允价值，且费用必须为 0。`)
+    } else if (t.type === 'SPLIT' && (t.price !== 0 || t.fee !== 0)) {
+      blockers.push(`源文件第 ${t.srcLine} 行的拆股/合股价格与费用必须为 0。`)
     }
   }
   for (const c of newCashFlows) {

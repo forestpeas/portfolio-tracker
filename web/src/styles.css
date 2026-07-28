@@ -466,6 +466,18 @@ a:focus-visible {
   border-left: 1px solid var(--border);
 }
 
+/* 标题栏里的一组按钮：窄屏放不下时整组一起换行并保持右对齐。
+ * 不包起来的话，flex-wrap 只会把最后一个按钮甩到下一行的最左边——
+ * 主操作离开了它该在的位置，看起来像是掉出了标题栏。 */
+.page__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s-5);
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 /* 区块小标题：表格上方那一行。
  * 不用 uppercase——中文没有大小写，那条规则只会让「持仓明细」被撑开字距。 */
 .section-head {
@@ -1500,6 +1512,15 @@ select {
   color: var(--warn-text);
 }
 
+/* 操作成功的回执。用强调色而不是绿——本产品里绿是「跌」，
+ * 拿它表示成功会在「绿涨红跌」开关上线时跟着翻成红，
+ * 一条报喜的提示当场变成报警（同 .pnl-dividend 的理由）。 */
+.alert--ok {
+  background: var(--tint-accent);
+  border-color: var(--tint-accent-border);
+  color: var(--accent-text);
+}
+
 .alert__link {
   color: inherit;
   font-weight: 600;
@@ -1606,6 +1627,15 @@ select {
   border: 1px solid var(--border-strong);
 }
 
+/* 拆股 / 合股：市场事件，既没有方向也没有金额，同样不进红绿体系。
+ * 与股权激励同属中性档，但走描边——两者会出现在同一列里，
+ * 一实心一描边才分得开（同 tag--cash-principal 与 tag--cash-minor 的分法）。 */
+.tag--split {
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--border-strong);
+}
+
 /* 资金流水的类型标签。
  *
  * 这两档不表示进出方向——方向由金额列的 +/− 表达，涂色是第二遍；
@@ -1656,9 +1686,10 @@ select {
   font-size: var(--t-small);
 }
 
-/* 股权激励的金额是归属价值，不是现金支出。标签必须常驻可见，不能只藏在
- * hover title 里（触屏、键盘和读屏场景都无法可靠获得 title）。 */
-.tx-amount {
+/* 换了含义的单元格：股权激励的金额是归属价值不是现金支出，拆合股的数量是换股比例
+ * 不是股数。标签必须常驻可见，不能只藏在 hover title 里（触屏、键盘和读屏场景
+ * 都无法可靠获得 title）。 */
+.tx-cell {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-end;
@@ -1666,11 +1697,17 @@ select {
   white-space: nowrap;
 }
 
-.tx-amount__label {
+.tx-cell__label {
   color: var(--text-faint);
   font-family: var(--font-sans);
   font-size: var(--t-micro);
   line-height: 1.2;
+}
+
+/* 数字列右对齐，首列（日期）左对齐——跟着同一条 td:first-child 规则走，
+ * 分开写迟早会有一个忘了改。 */
+tbody td:first-child .tx-cell {
+  align-items: flex-start;
 }
 
 /* 表单里的金额小结：把「本次支出/到手」从灰色提示提升为强调数字 */

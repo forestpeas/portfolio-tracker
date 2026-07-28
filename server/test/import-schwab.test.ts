@@ -219,6 +219,24 @@ test('库里有文件之外的更早买入时，仍要计入持股数', () => {
   assert.equal(div?.quantity, 100, '文件内 40 股 + 库里更早的 60 股')
 })
 
+test('推导分红持股数时，库内拆股与文件内新买入按日期合并重放', () => {
+  const file = csv(
+    '"03/01/2026","Cash Dividend","AAPL","APPLE INC","","","","$30.00"',
+    '"01/15/2026","Buy","AAPL","APPLE INC","5","$160.00","","-$800.00"',
+  )
+  const existing: LotInput[] = [
+    { id: 1, platformId: 1, symbol: 'AAPL', type: 'BUY', tradeDate: '2026-01-01', quantity: 10, price: 200, fee: 0 },
+    { id: 2, platformId: 1, symbol: 'AAPL', type: 'SPLIT', tradeDate: '2026-02-01', quantity: 4, price: 0, fee: 0 },
+  ]
+
+  const r = parse(file, existing)
+  assert.equal(
+    r.transactions.find((t) => t.type === 'DIVIDEND')?.quantity,
+    60,
+    '应先合并为 15 股再执行 4:1 拆股，不能把文件与库分别回放成 5 + 10×4 = 45',
+  )
+})
+
 test('历史排重包含价格，不会误排掉同日同股数但不同价的买入', () => {
   const file = csv(
     '"07/07/2026","Cash Dividend","SGOV","ETF","","","","$6.00"',

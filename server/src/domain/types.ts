@@ -1,5 +1,8 @@
-/** EQUITY_AWARD = 已归属并到账的股权激励；price 是归属日每股公允价值。 */
-export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND' | 'EQUITY_AWARD'
+/**
+ * EQUITY_AWARD = 已归属并到账的股权激励；price 是归属日每股公允价值。
+ * SPLIT = 拆股/合股；quantity 是换股比例（4:1 拆股为 4，1:10 合股为 0.1）。
+ */
+export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND' | 'EQUITY_AWARD' | 'SPLIT'
 
 /** 买卖之外的现金变动。入金/利息为进账，出金/账户费用为出账。 */
 export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
@@ -25,13 +28,13 @@ export interface Transaction {
   platformId: number
   symbol: string
   type: TransactionType
-  /** 交易日期；DIVIDEND 时为除权日，EQUITY_AWARD 时为归属/到账日 */
+  /** 交易日期；DIVIDEND 时为除权日，EQUITY_AWARD 时为归属/到账日，SPLIT 时为生效日 */
   tradeDate: string // YYYY-MM-DD
-  /** 股数；DIVIDEND 时为除权日持股数，EQUITY_AWARD 时为实际到账股数 */
+  /** 股数；DIVIDEND 时为除权日持股数，EQUITY_AWARD 时为实际到账股数，SPLIT 时为比例 */
   quantity: number
-  /** 每股成交价；DIVIDEND 时为每股股息，EQUITY_AWARD 时为归属日公允价值 */
+  /** 每股成交价；DIVIDEND 时为每股股息，EQUITY_AWARD 时为归属日公允价值，SPLIT 固定为 0 */
   price: number
-  /** 本笔费用合计；DIVIDEND 时为预扣税；EQUITY_AWARD 固定为 0 */
+  /** 本笔费用合计；DIVIDEND 时为预扣税；EQUITY_AWARD 与 SPLIT 固定为 0 */
   fee: number
   note: string | null
   createdAt: string

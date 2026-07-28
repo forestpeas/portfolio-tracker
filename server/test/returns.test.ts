@@ -103,6 +103,20 @@ test('股权激励增加持仓成本但不改变现金余额', () => {
   close(led.netContribution, 500)
 })
 
+test('拆股/合股不改变现金余额，也不产生买入或卖出金额', () => {
+  const led = computeCashLedger(
+    [
+      tx({ type: 'BUY', quantity: 10, price: 100, tradeDate: '2026-02-01' }),
+      tx({ type: 'SPLIT', quantity: 4, price: 0, tradeDate: '2026-03-01' }),
+    ],
+    [cash({ type: 'DEPOSIT', amount: 2000, date: '2026-01-01' })],
+  )
+  close(led.balance, 1000)
+  close(led.buyCost, 1000)
+  close(led.sellProceeds, 0)
+  assert.equal(led.tracked, true)
+})
+
 test('只有股权激励、没有现金流水时，现金余额仍可确定为 0', () => {
   const led = computeCashLedger(
     [tx({ type: 'EQUITY_AWARD', quantity: 10, price: 80, tradeDate: '2026-02-01' })],

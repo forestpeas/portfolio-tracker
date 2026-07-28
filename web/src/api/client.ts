@@ -72,6 +72,17 @@ export const api = {
   },
   createTransaction: (input: TransactionInput) =>
     request<Transaction>('/transactions', { method: 'POST', body: body(input) }),
+  /**
+   * 按生效日前的持仓，为每个持有该标的的平台各写一笔 SPLIT，后端在一个事务内提交。
+   *
+   * 不需要传 platformId：拆股是市场事件，不是某个账户上的一次决策，
+   * 让用户逐平台录一遍只会漏。没有任何平台持仓时后端返回 422。
+   */
+  createSplit: (input: SplitInput) =>
+    request<{ items: Transaction[]; total: number }>('/transactions/split', {
+      method: 'POST',
+      body: body(input),
+    }),
   updateTransaction: (id: number, input: TransactionInput) =>
     request<Transaction>(`/transactions/${id}`, { method: 'PATCH', body: body(input) }),
   deleteTransaction: (id: number) => request<void>(`/transactions/${id}`, { method: 'DELETE' }),
@@ -135,6 +146,16 @@ export interface TransactionInput {
   quantity: number
   price: number
   fee: number
+  note: string | null
+}
+
+/** 批量拆股：平台由后端按生效日前持仓决定，价格与费用恒为 0，都不出现在这里 */
+export interface SplitInput {
+  symbol: string
+  /** 生效日 */
+  tradeDate: string
+  /** 换股比例：4:1 拆股为 4，1:10 合股为 0.1 */
+  ratio: number
   note: string | null
 }
 

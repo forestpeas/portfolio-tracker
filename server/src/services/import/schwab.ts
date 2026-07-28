@@ -268,9 +268,6 @@ function sharesHeldBefore(
   symbol: string,
   date: string,
 ): number {
-  let qty = 0
-  const inFile = new Map<string, number>()
-
   const keyOf = (t: Pick<LotInput, 'symbol' | 'tradeDate' | 'type' | 'quantity' | 'price'>): string =>
     [t.symbol, t.tradeDate, t.type, t.quantity.toFixed(6), t.price.toFixed(4)].join('|')
 
@@ -283,21 +280,33 @@ function sharesHeldBefore(
     if (!uniqueTrades.has(key)) uniqueTrades.set(key, t)
   }
 
-  for (const [key, t] of uniqueTrades) {
-    inFile.set(key, (inFile.get(key) ?? 0) + 1)
-    if (t.symbol !== symbol || t.tradeDate >= date) continue
-    qty += t.type === 'BUY' || t.type === 'EQUITY_AWARD' ? t.quantity : -t.quantity
+  // planImport 会跳过文件中已存在于库里的指纹。先保留全部库内事实，再只补入真正
+  // 新增的文件流水，得到的集合才和提交后的数据库一致。拆股使先加后乘与先乘后加
+  // 不等价，因此必须把两边合并后按日期重放，不能分别算完再相加。
+  type ReplayEvent = Pick<LotInput, 'type' | 'tradeDate' | 'quantity'> & {
+    source: 0 | 1
+    order: number
   }
+  const existingKeys = new Set(existing.map(keyOf))
+  const events: ReplayEvent[] = existing
+    .filter((t) => t.symbol === symbol && t.tradeDate < date && t.type !== 'DIVIDEND')
+    .map((t) => ({ type: t.type, tradeDate: t.tradeDate, quantity: t.quantity, source: 0, order: t.id }))
+  for (const [key, t] of uniqueTrades) {
+    if (existingKeys.has(key) || t.symbol !== symbol || t.tradeDate >= date) continue
+    events.push({ type: t.type, tradeDate: t.tradeDate, quantity: t.quantity, source: 1, order: t.srcLine })
+  }
+  events.sort((a, b) => {
+    if (a.tradeDate !== b.tradeDate) return a.tradeDate < b.tradeDate ? -1 : 1
+    if ((a.type === 'SPLIT') !== (b.type === 'SPLIT')) return a.type === 'SPLIT' ? -1 : 1
+    // 文件流水提交后 ID 一定排在当前库内流水之后；同日按这个真实顺序重放。
+    if (a.source !== b.source) return a.source - b.source
+    return a.order - b.order
+  })
 
-  for (const t of existing) {
-    if (t.symbol !== symbol || t.tradeDate >= date || t.type === 'DIVIDEND') continue
-    const key = keyOf(t)
-    const remaining = inFile.get(key) ?? 0
-    if (remaining > 0) {
-      inFile.set(key, remaining - 1)
-      continue
-    }
-    qty += t.type === 'BUY' || t.type === 'EQUITY_AWARD' ? t.quantity : -t.quantity
+  let qty = 0
+  for (const event of events) {
+    if (event.type === 'SPLIT') qty *= event.quantity
+    else qty += event.type === 'BUY' || event.type === 'EQUITY_AWARD' ? event.quantity : -event.quantity
   }
   return qty
 }
@@ -351,7 +360,7 @@ function parse(content: string, opts: ParseOptions = {}): ParseResult {
 
   const cashFlows = buildCashFlows(rows, skipped)
 
-  // 剩下的都是本系统不建模的动作（拆股、期权、转仓……），原样列出来让用户过目
+  // 剩下的都是此适配器尚未映射的动作（拆股、期权、转仓……），原样列出来让用户过目
   const handled = new Set([
     ...BUY_ACTIONS, ...SELL_ACTIONS, ...DIVIDEND_ACTIONS, ...TAX_ACTIONS,
     ...DEPOSIT_ACTIONS, ...WITHDRAW_ACTIONS, ...INTEREST_ACTIONS, ...FEE_ACTIONS,
