@@ -16,12 +16,16 @@ import { formatMoney, formatPct, pnlClass } from '../utils/format'
  */
 const XIRR_MISSING: Record<XirrUnavailable, { short: string; help: string }> = {
   NO_FLOWS: {
-    short: '待录入金',
-    help: '年化要知道每笔钱是什么时候进场的。录入第一笔入金后这里就有数了。',
+    short: '待录投入',
+    help: '年化要知道每笔钱是什么时候进场的。录入第一笔入金或股权激励归属后这里就有数了。',
   },
   NO_TIME_SPAN: {
     short: '待跨日',
     help: '所有资金都是同一天进的账，还没有时间跨度，年化无从谈起。',
+  },
+  INCOMPLETE_ASSETS: {
+    short: '资产不完整',
+    help: '部分现金支出缺少资金来源，或部分持仓缺少行情，期末总资产还不完整，因此暂不计算收益率。',
   },
   NO_SOLUTION: {
     short: '无解',
@@ -83,8 +87,24 @@ export function Funds() {
   // 首屏还没有数据时显示骨架而不是「—」，少一次数字跳动
   const pending = loading && !data
   const noPlatform = data !== null && data.platforms.length === 0
-  const untracked = data !== null && led?.tracked === false
+  const hasCashActivity =
+    led !== undefined &&
+    [
+      led.deposit,
+      led.withdraw,
+      led.interest,
+      led.fee,
+      led.buyCost,
+      led.sellProceeds,
+      led.dividend,
+    ].some((value) => Math.abs(value) >= 0.005)
+  const untracked = data !== null && led?.tracked === false && hasCashActivity
   const missing = ret?.xirrUnavailable ? XIRR_MISSING[ret.xirrUnavailable] : null
+  // 有股权激励时「投入」不再只有现金一条来源，得把三个数拆开摆
+  const hasAward = (ret?.equityAwardContribution ?? 0) > 0
+  // 收益率的分母是总投入。只有股权激励、没录过现金入金时它照样成立——
+  // 这时不能再提示「需要入金记录」，那句话会让用户去补一笔不存在的入金。
+  const hasContribution = (ret?.totalContribution ?? 0) > 0
 
   return (
     <main className="page" id="main">
@@ -125,8 +145,8 @@ export function Funds() {
         <div className="alert alert--warn">
           <IconAlertTriangle size={15} className="alert__icon" />
           <div className="alert__text">
-            还没有任何入金记录，下面的现金余额只是买卖净额，对不上券商账户。
-            补齐入金流水后，余额才是真实余额，年化收益率也才算得出来。
+            部分现金支出缺少对应的入金或期初余额记录，下面的现金余额只是已录流水净额。
+            补齐资金来源后，余额才能对上券商账户，收益率也才可靠。
           </div>
         </div>
       )}
@@ -135,7 +155,7 @@ export function Funds() {
         <div className="alert alert--warn">
           <IconAlertTriangle size={15} className="alert__icon" />
           <div className="alert__text">
-            部分标的取不到行情，它们的市值按 0 计入总资产，收益率会因此偏低。
+            部分标的取不到行情，它们的市值暂未计入总资产，因此收益率暂不计算。
           </div>
         </div>
       )}
@@ -145,7 +165,7 @@ export function Funds() {
         * 彼此不能相加，所以没有运算符，靠字号分主次。 */}
       <section className="overview" aria-label="资金总览">
         <div className="overview__value">
-          {/* 和总览页用同一套口径：没录过现金流水时现金不计入，那个数就还是总市值。
+          {/* 和总览页用同一套口径：现金无法完整重建时不计入，那个数就还是总市值。
             * 两页显示同一个数字却挂着不同的名字，比任何解释文案都更容易让人以为出了错。 */}
           <div className="overview__label">{led?.tracked ? '总资产' : '总市值'}</div>
           <div className="overview__market tnum">
@@ -158,7 +178,7 @@ export function Funds() {
           {/* 总资产是加出来的，把加数摆出来：不然「总资产」和总览页的「总市值」
             * 是两个不同的数，用户会以为其中一个错了。
             *
-            * 没录过现金流水时不摆这一行——那种情况下账本余额只是买卖净额（负数），
+            * 现金无法完整重建时不摆这一行——那种情况下账本余额只是流水净额，
             * 后端也没把它计入总资产，摆出来就是一条不成立的等式。 */}
           <div className="overview__meta">
             {pending ? (
@@ -184,34 +204,62 @@ export function Funds() {
           <div className="overview__cost">
             {pending ? (
               <span className="skeleton" style={{ width: 170 }} />
-            ) : led?.tracked ? (
+            ) : hasContribution ? (
               <>
-                <span title="入金 − 出金。利息和账户费用不算本金投入，不在这里面。">
-                  净入金 <strong className="tnum">{formatMoney(ret?.netContribution)}</strong>
+                <span
+                  title={
+                    hasAward
+                      ? '现金净入金（入金 − 出金）+ 股权激励归属价值。收益率拿它当分母。'
+                      : '入金 − 出金。利息和账户费用不算本金投入，不在这里面。'
+                  }
+                >
+                  {hasAward ? '总投入' : '净入金'}{' '}
+                  <strong className="tnum">
+                    {formatMoney(hasAward ? ret?.totalContribution : ret?.netContribution)}
+                  </strong>
                 </span>
                 {/* 这个数会比总览的「总回报」多出「利息 − 账户费用」：那边只算投资本身
                   * 赚了多少，这边算的是账户整体多出来多少钱。两页并排看必然对不上，
                   * 与其让人以为哪个算错了，不如把差在哪写清楚。 */}
                 <span
                   className={`tnum ${pnlClass(ret?.netGain)}`}
-                  title="总资产 − 净入金。含利息与账户费用，所以会和总览的「总回报」差一点。"
+                  title="总资产 − 总投入。含利息与账户费用，所以会和总览的「总回报」差一点。"
                 >
                   净收益 {formatMoney(ret?.netGain, { sign: true })}
                 </span>
               </>
             ) : (
-              /* 净入金为 0 时，「净收益」等于总市值本身——把整笔市值当成赚来的，
+              /* 总投入为 0 时，「净收益」等于总市值本身——把整笔市值当成赚来的，
                * 数字虽然是对的，读出来却是假的。这种时候不如什么都不摆。 */
-              <span>净入金与净收益需要入金记录才能算</span>
+              <span>总投入与净收益需要入金或股权激励记录才能算</span>
             )}
           </div>
+
+          {/* 有股权激励时「投入」不再只有现金一条来源，把两个加数摆出来。
+            * 和上面「持仓 + 现金」同一个排版：加号是布局的一部分，不是文案里的字符。
+            * 没有股权激励时整行不渲染——那种情况下总投入就是净入金，
+            * 摆一条「现金 $X + 股权激励 $0」只是在说一件没发生的事。 */}
+          {!pending && hasAward && (
+            <div className="overview__split">
+              <span title="入金 − 出金">
+                现金 <strong className="tnum">{formatMoney(ret?.netContribution)}</strong>
+              </span>
+              <span className="overview__op" aria-hidden="true">
+                +
+              </span>
+              <span title="各笔归属的「到账股数 × 归属日每股公允价值」之和。不进现金余额。">
+                股权激励{' '}
+                <strong className="tnum">{formatMoney(ret?.equityAwardContribution)}</strong>
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="returns">
           <div className="returns__head">
             <span className="overview__label">收益率</span>
             <span className="returns__since">
-              {ret?.firstFlowDate ? `自 ${ret.firstFlowDate} 首笔入金起` : '尚无入金记录'}
+              {ret?.firstFlowDate ? `自 ${ret.firstFlowDate} 首笔投入起` : '尚无投入记录'}
             </span>
           </div>
 
@@ -223,15 +271,19 @@ export function Funds() {
               fallback={missing?.short}
               desc={
                 missing?.help ??
-                '衡量「我的钱赚了多少」。每笔入金按在账户里待的天数加权，所以入金时点会影响它。'
+                (hasAward
+                  ? '衡量「我的钱赚了多少」。每笔投入按在账户里待的天数加权，股权激励按归属日公允价值算作那天的一笔非现金投入。'
+                  : '衡量「我的钱赚了多少」。每笔入金按在账户里待的天数加权，所以入金时点会影响它。')
               }
               pending={pending}
             />
             <Rate
               title="简单收益率"
               value={ret?.simpleReturn}
-              fallback="待入金"
-              desc="（总资产 − 净入金）÷ 净入金。完全不看时间，摆在这里是给 XIRR 当参照物。"
+              fallback={
+                ret?.xirrUnavailable === 'INCOMPLETE_ASSETS' ? '资产不完整' : '待录投入'
+              }
+              desc="（总资产 − 总投入）÷ 总投入。完全不看时间，摆在这里是给 XIRR 当参照物。"
               pending={pending}
             />
             <Rate
@@ -334,6 +386,14 @@ export function Funds() {
                   '这个平台还没有资金记录'
                 ) : noPlatform ? (
                   '还没有资金记录'
+                ) : hasAward ? (
+                  /* 只有股权激励时收益率已经算得出来了，不能再让用户去补一笔
+                    * 不存在的入金——那句话会把「还没做的事」说成「做错了的事」。 */
+                  <>
+                    还没有现金进出记录。
+                    <br />
+                    收益率已按股权激励的归属价值算出；真金白银入过金的话，补录后会更完整。
+                  </>
                 ) : (
                   <>
                     还没有资金记录。
@@ -370,13 +430,16 @@ export function Funds() {
                 </span>
               </div>
             </div>
-            {/* 没录入金时这个负数不是余额，只是买卖净额——右边「各平台资产」的现金列
+            {/* 资金来源不完整时这个数不是余额，只是流水净额——右边「各平台资产」的现金列
               * 同时显示着 $0.00（后端按未知处理），两个数摆在一页上必须各自说清楚
               * 自己是什么，否则看起来就是同一个字段自相矛盾。 */}
             <p className="card__note">
               {led?.tracked
                 ? '后三项来自「交易流水」，不用在这里重复录入，余额会自动把它们算进去。'
-                : '后三项来自「交易流水」。缺了入金记录，这个数只是买卖进出的净额，不是账上的真实余额，所以总资产里按 0 计。'}
+                : '后三项来自「交易流水」。资金来源记录不完整时，这个数只是已录流水净额，不是账上的真实余额，所以总资产里按 0 计。'}
+              {/* 股权激励是这张卡里唯一「在交易流水里、却不出现在这个算式中」的类型。
+                * 不说一句，用户会以为漏算了一项。 */}
+              {hasAward && '股权激励是实物到账，不经过现金，所以不在这个算式里。'}
             </p>
           </div>
 

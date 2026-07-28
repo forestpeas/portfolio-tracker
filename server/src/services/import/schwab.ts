@@ -286,7 +286,7 @@ function sharesHeldBefore(
   for (const [key, t] of uniqueTrades) {
     inFile.set(key, (inFile.get(key) ?? 0) + 1)
     if (t.symbol !== symbol || t.tradeDate >= date) continue
-    qty += t.type === 'BUY' ? t.quantity : -t.quantity
+    qty += t.type === 'BUY' || t.type === 'EQUITY_AWARD' ? t.quantity : -t.quantity
   }
 
   for (const t of existing) {
@@ -297,7 +297,7 @@ function sharesHeldBefore(
       inFile.set(key, remaining - 1)
       continue
     }
-    qty += t.type === 'BUY' ? t.quantity : -t.quantity
+    qty += t.type === 'BUY' || t.type === 'EQUITY_AWARD' ? t.quantity : -t.quantity
   }
   return qty
 }

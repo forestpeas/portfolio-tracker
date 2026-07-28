@@ -35,7 +35,7 @@ const CASH_SIGN: Record<CashFlowType, 1 | -1> = {
 }
 
 export interface CashLedger {
-  /** 现金余额 = 入金 − 出金 + 利息 − 费用 − 买入支出 + 卖出到手 + 分红到手 */
+  /** 现金余额 = 入金 − 出金 + 利息 − 费用 − 买入支出 + 卖出到手 + 分红到手。股权激励不动现金。 */
   balance: number
   deposit: number
   withdraw: number
@@ -49,7 +49,7 @@ export interface CashLedger {
   dividend: number
   /** 净入金 = 入金 − 出金 */
   netContribution: number
-  /** 是否录过现金流水。没录过时余额只是「买卖净额」，不是真实余额 */
+  /** 是否能从已录流水完整重建现金；任一平台曾出现无来源的现金支出时为 false */
   tracked: boolean
   /** 各平台余额 */
   byPlatform: Map<number, number>
@@ -74,7 +74,8 @@ function emptyLedger(): CashLedger {
 /**
  * 重放全部流水得出现金余额。
  *
- * 买卖和分红同样会动现金，但它们记在 transactions 里，不重复记进 cash_flows——
+ * 买卖和分红同样会动现金，但它们记在 transactions 里，不重复记进 cash_flows。
+ * 股权激励是实物形式的外部投入，只增加持仓和成本，不改变券商现金余额。
  * 两张表各记各的事实，余额是它们的和，任何一边都不存这个结论。
  */
 export function computeCashLedger(
@@ -82,7 +83,47 @@ export function computeCashLedger(
   cashFlows: readonly CashFlowInput[],
 ): CashLedger {
   const led = emptyLedger()
-  led.tracked = cashFlows.length > 0
+  // 不能用「有没有现金流水」来判断余额是否可靠：股权激励卖出后的所得是已知现金，
+  // 即使从未入金也能继续跟踪；反过来，在 A 平台录过入金不能替 B 平台一笔无来源的
+  // 买入背书。按平台、按日期重放已知现金，只要任一支出曾把余额打到 0 以下，就说明
+  // 还缺一笔入金或期初余额，之后的卖出也不能把这段缺口“洗白”。
+  type CashEvent = { platformId: number; date: string; delta: number; order: number }
+  const events: CashEvent[] = []
+
+  for (const [order, f] of cashFlows.entries()) {
+    events.push({
+      platformId: f.platformId,
+      date: f.date,
+      delta: CASH_SIGN[f.type] * f.amount,
+      order,
+    })
+  }
+  for (const tx of transactions) {
+    let delta = 0
+    if (tx.type === 'BUY') delta = -(tx.quantity * tx.price + tx.fee)
+    else if (tx.type === 'SELL') delta = tx.quantity * tx.price - tx.fee
+    else if (tx.type === 'DIVIDEND') delta = tx.quantity * tx.price - tx.fee
+    // 归属是实物投入，不是现金事件，但它本身足以说明一个空账户的现金为 0。
+    if (delta !== 0) {
+      events.push({ platformId: tx.platformId, date: tx.tradeDate, delta, order: tx.id })
+    }
+  }
+
+  events.sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1
+    // 日级数据不知道盘中先后。同一天先计入已知进账，避免“当天入金后买入”被误判。
+    if ((a.delta >= 0) !== (b.delta >= 0)) return a.delta >= 0 ? -1 : 1
+    return a.order - b.order
+  })
+
+  const replayBalance = new Map<number, number>()
+  let fullyFunded = true
+  for (const event of events) {
+    const next = (replayBalance.get(event.platformId) ?? 0) + event.delta
+    replayBalance.set(event.platformId, next)
+    if (next < -0.005) fullyFunded = false
+  }
+  led.tracked = (transactions.length > 0 || cashFlows.length > 0) && fullyFunded
 
   const bump = (platformId: number, delta: number) => {
     led.byPlatform.set(platformId, (led.byPlatform.get(platformId) ?? 0) + delta)
@@ -106,7 +147,7 @@ export function computeCashLedger(
       const proceeds = tx.quantity * tx.price - tx.fee
       led.sellProceeds += proceeds
       bump(tx.platformId, proceeds)
-    } else {
+    } else if (tx.type === 'DIVIDEND') {
       const net = tx.quantity * tx.price - tx.fee
       led.dividend += net
       bump(tx.platformId, net)
@@ -283,6 +324,8 @@ export type XirrUnavailable =
   | 'NO_FLOWS'
   /** 所有现金流都在同一天，没有时间跨度 */
   | 'NO_TIME_SPAN'
+  /** 现金或行情缺失，期末资产不完整，继续计算会产生误导 */
+  | 'INCOMPLETE_ASSETS'
   /** 方程无解或不收敛 */
   | 'NO_SOLUTION'
 
@@ -291,17 +334,21 @@ export interface ReturnsResult {
   xirr: number | null
   /** xirr 为 null 时说明原因，供前端解释而不是干显示「—」 */
   xirrUnavailable: XirrUnavailable | null
-  /** 简单收益率 =（期末总资产 − 净入金）/ 净入金，不考虑时间，用作对照 */
+  /** 简单收益率 =（期末总资产 − 总投入）/ 总投入，不考虑时间，用作对照 */
   simpleReturn: number | null
-  /** 净入金 = 入金 − 出金 */
+  /** 现金净入金 = 入金 − 出金（保留原有 API 语义） */
   netContribution: number
+  /** 股权激励投入 = 到账股数 × 归属日每股公允价值 */
+  equityAwardContribution: number
+  /** 总投入 = 现金净入金 + 股权激励投入 */
+  totalContribution: number
   /** 期末总资产 = 持仓市值 + 现金余额 */
   endingValue: number
-  /** 累计净收益 = 期末总资产 − 净入金 */
-  netGain: number
+  /** 累计净收益 = 期末总资产 − 总投入；期末资产不完整时为 null */
+  netGain: number | null
   /** 参与计算的外部现金流笔数（不含期末价值那一笔） */
   flowCount: number
-  /** 第一笔入金日期，用作统计区间的起点 */
+  /** 第一笔现金投入或股权激励归属日期，用作统计区间的起点 */
   firstFlowDate: string | null
   /** 期末估值日 */
   asOf: string
@@ -314,21 +361,26 @@ export interface ReturnsResult {
 
 export interface ComputeReturnsInput {
   cashFlows: readonly CashFlowInput[]
+  /** 已归属股权激励；按归属日公允价值作为实物形式的外部投入。 */
+  equityAwards?: readonly LotInput[]
   /** 期末总资产 = 持仓市值 + 现金余额 */
   endingValue: number
+  /** 现金和持仓市值是否完整；false 时不输出看似精确的收益数字。默认 true。 */
+  endingValueReliable?: boolean
   asOf: string
 }
 
 /**
  * 把入出金整理成 XIRR 的现金流序列并求解。
  *
- * 只有入金和出金进入方程：它们是「外部现金流」，是投资者真正投进去和拿回来的钱。
+ * 入金、出金和股权激励归属进入方程：前两者是现金形式，后者是实物形式的外部投入。
  * 利息、账户费、买卖、分红都发生在账户**内部**——它们不是新投入的本金，
  * 而是回报本身的一部分，已经体现在期末总资产里了。把它们也当现金流会重复计算。
  */
 export function computeReturns(input: ComputeReturnsInput): ReturnsResult {
-  const { cashFlows, endingValue, asOf } = input
+  const { cashFlows, equityAwards = [], endingValue, endingValueReliable = true, asOf } = input
   const external = cashFlows.filter((f) => f.type === 'DEPOSIT' || f.type === 'WITHDRAW')
+  const awards = equityAwards.filter((t) => t.type === 'EQUITY_AWARD')
 
   const deposit = external
     .filter((f) => f.type === 'DEPOSIT')
@@ -336,31 +388,51 @@ export function computeReturns(input: ComputeReturnsInput): ReturnsResult {
   const withdraw = external
     .filter((f) => f.type === 'WITHDRAW')
     .reduce((s, f) => s + f.amount, 0)
+  const awardContribution = awards.reduce((s, t) => s + t.quantity * t.price, 0)
   const netContribution = roundMoney(deposit - withdraw)
-  const firstFlowDate = external.length
-    ? external.reduce((min, f) => (f.date < min ? f.date : min), external[0].date)
+  const equityAwardContribution = roundMoney(awardContribution)
+  const totalContribution = roundMoney(netContribution + equityAwardContribution)
+  const externalDates = [
+    ...external.map((f) => f.date),
+    ...awards.map((t) => t.tradeDate),
+  ]
+  const firstFlowDate = externalDates.length
+    ? externalDates.reduce((min, date) => (date < min ? date : min), externalDates[0])
     : null
 
   const base: ReturnsResult = {
     xirr: null,
-    xirrUnavailable: 'NO_FLOWS',
-    simpleReturn: netContribution > 0 ? safeDiv(endingValue - netContribution, netContribution) : null,
+    xirrUnavailable: external.length === 0 && awards.length === 0
+      ? 'NO_FLOWS'
+      : endingValueReliable
+        ? 'NO_SOLUTION'
+        : 'INCOMPLETE_ASSETS',
+    simpleReturn:
+      endingValueReliable && totalContribution > 0
+        ? safeDiv(endingValue - totalContribution, totalContribution)
+        : null,
     netContribution,
+    equityAwardContribution,
+    totalContribution,
     endingValue: roundMoney(endingValue),
-    netGain: roundMoney(endingValue - netContribution),
-    flowCount: external.length,
+    netGain: endingValueReliable ? roundMoney(endingValue - totalContribution) : null,
+    flowCount: external.length + awards.length,
     firstFlowDate,
     asOf,
     twr: null,
   }
 
-  if (external.length === 0) return base
+  if (external.length === 0 && awards.length === 0) return base
+  if (!endingValueReliable) return base
 
   const flows: XirrFlow[] = external.map((f) => ({
     date: f.date,
     // 入金对投资者是「钱出去了」，所以取负；出金是钱回到手里，取正
     amount: f.type === 'DEPOSIT' ? -f.amount : f.amount,
   }))
+  for (const award of awards) {
+    flows.push({ date: award.tradeDate, amount: -(award.quantity * award.price) })
+  }
   flows.push({ date: asOf, amount: endingValue })
 
   // 亏光：投出去的钱一分没回来，期末也归零。方程此时恒不为零求不出根，

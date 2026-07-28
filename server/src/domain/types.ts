@@ -1,4 +1,5 @@
-export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND'
+/** EQUITY_AWARD = 已归属并到账的股权激励；price 是归属日每股公允价值。 */
+export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND' | 'EQUITY_AWARD'
 
 /** 买卖之外的现金变动。入金/利息为进账，出金/账户费用为出账。 */
 export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
@@ -24,13 +25,13 @@ export interface Transaction {
   platformId: number
   symbol: string
   type: TransactionType
-  /** 交易日期；DIVIDEND 时为除权日 */
+  /** 交易日期；DIVIDEND 时为除权日，EQUITY_AWARD 时为归属/到账日 */
   tradeDate: string // YYYY-MM-DD
-  /** 股数；DIVIDEND 时为除权日持股数 */
+  /** 股数；DIVIDEND 时为除权日持股数，EQUITY_AWARD 时为实际到账股数 */
   quantity: number
-  /** 每股成交价；DIVIDEND 时为每股股息（含税） */
+  /** 每股成交价；DIVIDEND 时为每股股息，EQUITY_AWARD 时为归属日公允价值 */
   price: number
-  /** 本笔费用合计；DIVIDEND 时为预扣税 */
+  /** 本笔费用合计；DIVIDEND 时为预扣税；EQUITY_AWARD 固定为 0 */
   fee: number
   note: string | null
   createdAt: string
@@ -148,7 +149,7 @@ export interface PortfolioSummary {
   cashBalance: number
   /** 总资产 = 持仓市值 + 现金余额 */
   totalAssets: number
-  /** 是否录过现金流水。没录过时现金只是买卖净额，不是真实余额 */
+  /** 现金是否能从已录流水完整重建；false 时总资产不计入这段不可靠余额 */
   cashTracked: boolean
   holdingCount: number
   /** 存在缺价标的时为 true，前端提示总额不完整 */

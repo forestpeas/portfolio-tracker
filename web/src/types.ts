@@ -1,5 +1,6 @@
 // 与后端 server/src/domain/types.ts 对应的前端类型
-export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND'
+/** EQUITY_AWARD = 已归属并到账的股权激励；price 是归属日每股公允价值 */
+export type TransactionType = 'BUY' | 'SELL' | 'DIVIDEND' | 'EQUITY_AWARD'
 
 /** 买卖之外的现金变动 */
 export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
@@ -17,13 +18,13 @@ export interface Transaction {
   platformId: number
   symbol: string
   type: TransactionType
-  /** DIVIDEND 时为除权日 */
+  /** DIVIDEND 时为除权日，EQUITY_AWARD 时为归属/到账日 */
   tradeDate: string
-  /** DIVIDEND 时为除权日持股数 */
+  /** DIVIDEND 时为除权日持股数，EQUITY_AWARD 时为实际到账股数 */
   quantity: number
-  /** DIVIDEND 时为每股股息（含税） */
+  /** DIVIDEND 时为每股股息（含税），EQUITY_AWARD 时为归属日每股公允价值 */
   price: number
-  /** DIVIDEND 时为预扣税 */
+  /** DIVIDEND 时为预扣税；EQUITY_AWARD 固定为 0 */
   fee: number
   note: string | null
   createdAt: string
@@ -80,7 +81,7 @@ export interface PortfolioSummary {
   cashBalance: number
   /** 总资产 = 持仓市值 + 现金余额 */
   totalAssets: number
-  /** 是否录过现金流水。没录过时现金只是买卖净额 */
+  /** 现金是否能从已录流水完整重建；false 时总资产不计入这段不可靠余额 */
   cashTracked: boolean
   holdingCount: number
   hasMissingPrice: boolean
@@ -113,18 +114,28 @@ export interface CashFlow {
 }
 
 /** XIRR 算不出来时的原因 */
-export type XirrUnavailable = 'NO_FLOWS' | 'NO_TIME_SPAN' | 'NO_SOLUTION'
+export type XirrUnavailable =
+  | 'NO_FLOWS'
+  | 'NO_TIME_SPAN'
+  | 'INCOMPLETE_ASSETS'
+  | 'NO_SOLUTION'
 
 export interface ReturnsResult {
   /** 年化资金回报率，0.2 表示 20% */
   xirr: number | null
   xirrUnavailable: XirrUnavailable | null
-  /** 简单收益率 =（期末总资产 − 净入金）/ 净入金 */
+  /** 简单收益率 =（期末总资产 − 总投入）/ 总投入 */
   simpleReturn: number | null
+  /** 现金净入金 = 入金 − 出金。不含股权激励，语义与资金流水一致 */
   netContribution: number
+  /** 股权激励投入 = 到账股数 × 归属日每股公允价值 */
+  equityAwardContribution: number
+  /** 总投入 = 现金净入金 + 股权激励投入，收益率的分母 */
+  totalContribution: number
   endingValue: number
-  netGain: number
+  netGain: number | null
   flowCount: number
+  /** 第一笔现金投入或股权激励归属日期 */
   firstFlowDate: string | null
   asOf: string
   /** TWR 需要每日净值序列，尚未实现（ROADMAP #6） */
@@ -141,7 +152,7 @@ export interface CashLedgerView {
   sellProceeds: number
   dividend: number
   netContribution: number
-  /** 是否录过现金流水 */
+  /** 现金是否能从已录流水完整重建；false 表示仍有支出缺少资金来源 */
   tracked: boolean
 }
 

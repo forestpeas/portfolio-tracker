@@ -16,7 +16,7 @@ export interface AggregateInput {
   platformNames: ReadonlyMap<number, string>
   instrumentNames: ReadonlyMap<string, string | null>
   /**
-   * 现金账本。不传、或用户还没录过任何现金流水（tracked = false）时，
+   * 现金账本。不传、或已录流水不足以重建现金（tracked = false）时，
    * 按「没有现金」处理，总资产退化为持仓市值——理由见 aggregate() 内的说明。
    */
   cash?: CashLedger
@@ -51,11 +51,11 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
   const { lots, quotes, platformNames, instrumentNames } = input
 
   /*
-   * 没录过现金流水时，账本算出来的「余额」只是买卖净额（≈ −持仓成本），
-   * 不代表账上真有那么多负现金——只是我们不知道他往里转了多少钱。
+   * 已录流水不足以覆盖历史现金支出时，账本算出来的「余额」只是流水净额，
+   * 不代表账上真有那么多现金——只是仍缺入金或期初余额记录。
    * 拿它去加总资产，会把总资产砍成浮动盈亏，首页那个最大的数字直接错掉。
    * 所以此时整个现金账本按「不存在」处理，总资产退化为持仓市值。
-   * 资金页会另行提示「补上入金记录才对得上券商账户」。
+   * 资金页会另行提示补上资金来源，才能对得上券商账户。
    */
   const cash = input.cash?.tracked ? input.cash : undefined
 

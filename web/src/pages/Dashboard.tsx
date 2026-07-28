@@ -85,7 +85,7 @@ export function Dashboard() {
   const holdings = showClosed ? [...(data?.holdings ?? []), ...(data?.closedHoldings ?? [])] : data?.holdings ?? []
   // 首屏还没有数据时，指标区显示骨架而不是「—」，少一次数字跳动
   const pending = loading && !data
-  // 没录过现金流水时余额只是买卖净额，不能当真实现金展示
+  // 现金支出缺少资金来源时，流水净额不能当真实现金展示
   const cashTracked = summary?.cashTracked ?? false
 
   return (
@@ -121,9 +121,9 @@ export function Dashboard() {
         * 总回报 = 浮动 + 已实现 + 分红——所以把它排成一条等式，而不是一排卡片。 */}
       <section className="overview" aria-label="资产总览">
         <div className="overview__value">
-          {/* 录了现金流水之后，最大的那个数改成总资产：持仓市值只是资产的一部分，
-            * 拿它当「我有多少钱」会漏掉账上闲置的现金。没录过的用户看到的还是总市值，
-            * 因为那时的现金余额只是买卖净额，不是真实余额（见 aggregate 的说明）。 */}
+          {/* 现金可完整重建后，最大的那个数改成总资产：持仓市值只是资产的一部分，
+            * 拿它当「我有多少钱」会漏掉账上闲置的现金。资金来源不完整时仍显示总市值，
+            * 因为那时的流水净额不是真实余额（见 aggregate 的说明）。 */}
           <div className="overview__label">{cashTracked ? '总资产' : '总市值'}</div>
           <div className="overview__market tnum">
             {pending ? (

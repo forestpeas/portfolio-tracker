@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { availableQuantity, findOversell, type LotInput } from '../domain/positions.js'
+import { validateTransactionInput } from '../domain/transaction-validation.js'
 import type { TransactionType } from '../domain/types.js'
 import { requirePlatform } from '../repo/platforms.js'
 import {
@@ -28,42 +29,37 @@ import {
 
 export const transactionsRouter = Router()
 
-const TX_TYPES = ['BUY', 'SELL', 'DIVIDEND'] as const
+const TX_TYPES = ['BUY', 'SELL', 'DIVIDEND', 'EQUITY_AWARD'] as const
 
 function parseBody(body: unknown): TxInput {
   const b = (body ?? {}) as Record<string, unknown>
   const type = requireEnum<TransactionType>(b.type, '交易方向', TX_TYPES)
-  return validateInput({
+  return validateTransactionInput({
     platformId: requireId(b.platformId, '平台'),
     symbol: normalizeSymbol(b.symbol),
     type,
     tradeDate: requireDate(b.tradeDate, fieldNames(type).date),
     quantity: requireNumber(b.quantity, fieldNames(type).quantity, { exclusiveMin: 0 }),
-    price: requireNumber(b.price, fieldNames(type).price, { min: 0 }),
+    price: requireNumber(
+      b.price,
+      fieldNames(type).price,
+      type === 'EQUITY_AWARD' ? { exclusiveMin: 0 } : { min: 0 },
+    ),
     fee: optionalNumber(b.fee, fieldNames(type).fee, { min: 0 }) ?? 0,
     note: optionalString(b.note, '备注'),
   })
 }
 
-/** 同样三个字段，在分红语境下含义不同，报错文案要跟着换 */
+/** 同一组字段在买卖、分红、股权激励语境下含义不同，报错文案要跟着换。 */
 function fieldNames(type: TransactionType) {
   const dividend = type === 'DIVIDEND'
+  const award = type === 'EQUITY_AWARD'
   return {
-    date: dividend ? '除权日' : '交易日期',
-    quantity: dividend ? '除权日持股数' : '数量',
-    price: dividend ? '每股股息' : '价格',
-    fee: dividend ? '预扣税' : '费用',
+    date: dividend ? '除权日' : award ? '归属日' : '交易日期',
+    quantity: dividend ? '除权日持股数' : award ? '到账股数' : '数量',
+    price: dividend ? '每股股息' : award ? '归属日每股公允价值' : '价格',
+    fee: dividend ? '预扣税' : award ? '费用（股权激励必须为 0）' : '费用',
   }
-}
-
-/** 分红的预扣税不可能超过股息总额，超了必定是填错了字段 */
-function validateInput(input: TxInput): TxInput {
-  if (input.type === 'DIVIDEND' && input.fee > input.quantity * input.price) {
-    throw unprocessable(
-      `预扣税（${input.fee}）不能超过股息总额（${input.quantity} 股 × ${input.price} = ${input.quantity * input.price}）`,
-    )
-  }
-  return input
 }
 
 /**
@@ -136,13 +132,20 @@ transactionsRouter.patch('/:id', (req, res) => {
   const b = (req.body ?? {}) as Record<string, unknown>
   const type = b.type === undefined ? existing.type : requireEnum<TransactionType>(b.type, '交易方向', TX_TYPES)
   const label = fieldNames(type)
-  const merged: TxInput = validateInput({
+  const merged: TxInput = validateTransactionInput({
     platformId: b.platformId === undefined ? existing.platformId : requireId(b.platformId, '平台'),
     symbol: b.symbol === undefined ? existing.symbol : normalizeSymbol(b.symbol),
     type,
     tradeDate: b.tradeDate === undefined ? existing.tradeDate : requireDate(b.tradeDate, label.date),
     quantity: b.quantity === undefined ? existing.quantity : requireNumber(b.quantity, label.quantity, { exclusiveMin: 0 }),
-    price: b.price === undefined ? existing.price : requireNumber(b.price, label.price, { min: 0 }),
+    price:
+      b.price === undefined
+        ? existing.price
+        : requireNumber(
+            b.price,
+            label.price,
+            type === 'EQUITY_AWARD' ? { exclusiveMin: 0 } : { min: 0 },
+          ),
     fee: b.fee === undefined ? existing.fee : (optionalNumber(b.fee, label.fee, { min: 0 }) ?? 0),
     note: b.note === undefined ? existing.note : optionalString(b.note, '备注'),
   })

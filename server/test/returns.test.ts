@@ -93,6 +93,111 @@ test('现金余额分平台统计', () => {
   close(led.balance, 4000)
 })
 
+test('股权激励增加持仓成本但不改变现金余额', () => {
+  const led = computeCashLedger(
+    [tx({ type: 'EQUITY_AWARD', quantity: 10, price: 80, tradeDate: '2026-02-01' })],
+    [cash({ type: 'DEPOSIT', amount: 500, date: '2026-01-01' })],
+  )
+  close(led.balance, 500)
+  close(led.buyCost, 0)
+  close(led.netContribution, 500)
+})
+
+test('只有股权激励、没有现金流水时，现金余额仍可确定为 0', () => {
+  const led = computeCashLedger(
+    [tx({ type: 'EQUITY_AWARD', quantity: 10, price: 80, tradeDate: '2026-02-01' })],
+    [],
+  )
+  close(led.balance, 0)
+  assert.equal(led.tracked, true)
+})
+
+test('股权激励卖出所得是已知现金，无入金流水也能可靠跟踪', () => {
+  const transactions = [
+    tx({ type: 'EQUITY_AWARD', quantity: 10, price: 100, tradeDate: '2025-07-26' }),
+    tx({ type: 'SELL', quantity: 10, price: 120, tradeDate: AS_OF }),
+  ]
+  const led = computeCashLedger(transactions, [])
+
+  assert.equal(led.tracked, true)
+  close(led.balance, 1200)
+
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map(),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+    cash: led,
+  })
+  close(result.summary.marketValue, 0)
+  close(result.summary.totalAssets, 1200)
+
+  const returns = computeReturns({
+    cashFlows: [],
+    equityAwards: transactions,
+    endingValue: result.summary.totalAssets,
+    endingValueReliable: result.summary.cashTracked,
+    asOf: AS_OF,
+  })
+  close(returns.xirr, 0.2, 0.001)
+  close(returns.simpleReturn, 0.2)
+  close(returns.netGain, 200)
+})
+
+test('普通买入缺少资金来源时，期末资产不完整且不输出伪收益率', () => {
+  const transactions = [
+    tx({ type: 'EQUITY_AWARD', quantity: 10, price: 100, tradeDate: '2025-07-26' }),
+    tx({ type: 'BUY', quantity: 10, price: 100, tradeDate: '2026-01-01' }),
+  ]
+  const led = computeCashLedger(transactions, [])
+  assert.equal(led.tracked, false)
+
+  const returns = computeReturns({
+    cashFlows: [],
+    equityAwards: transactions,
+    endingValue: 2000,
+    endingValueReliable: led.tracked,
+    asOf: AS_OF,
+  })
+  assert.equal(returns.xirr, null)
+  assert.equal(returns.simpleReturn, null)
+  assert.equal(returns.netGain, null)
+  assert.equal(returns.xirrUnavailable, 'INCOMPLETE_ASSETS')
+})
+
+test('某个平台有入金不能掩盖另一个平台缺少资金来源', () => {
+  const led = computeCashLedger(
+    [tx({ type: 'BUY', quantity: 1, price: 100, platformId: 2 })],
+    [cash({ type: 'DEPOSIT', amount: 100, platformId: 1 })],
+  )
+  assert.equal(led.tracked, false)
+})
+
+test('只有股权激励卖出所得不足以覆盖后续普通买入时，现金仍不可靠', () => {
+  const led = computeCashLedger(
+    [
+      tx({ type: 'EQUITY_AWARD', quantity: 10, price: 100, tradeDate: '2025-07-26' }),
+      tx({ type: 'SELL', quantity: 10, price: 120, tradeDate: '2026-01-01' }),
+      tx({ type: 'BUY', quantity: 20, price: 100, tradeDate: '2026-02-01' }),
+    ],
+    [],
+  )
+  assert.equal(led.tracked, false)
+})
+
+test('明确卖出所得足以覆盖后续普通买入时，现金可继续跟踪', () => {
+  const led = computeCashLedger(
+    [
+      tx({ type: 'EQUITY_AWARD', quantity: 10, price: 100, tradeDate: '2025-07-26' }),
+      tx({ type: 'SELL', quantity: 10, price: 120, tradeDate: '2026-01-01' }),
+      tx({ type: 'BUY', quantity: 5, price: 100, tradeDate: '2026-02-01' }),
+    ],
+    [],
+  )
+  assert.equal(led.tracked, true)
+  close(led.balance, 700)
+})
+
 // ---------------------------------------------------------------------------
 // XIRR：验收标准
 // ---------------------------------------------------------------------------
@@ -108,7 +213,27 @@ test('一年前入金 10 万、如今总资产 12 万 → XIRR ≈ 20%', () => {
   close(r.simpleReturn, 0.2)
   assert.equal(r.xirrUnavailable, null)
   close(r.netContribution, 100_000)
+  close(r.equityAwardContribution, 0)
+  close(r.totalContribution, 100_000)
   close(r.netGain, 20_000)
+})
+
+test('股权激励归属价值作为非现金投入参与收益率', () => {
+  const r = computeReturns({
+    cashFlows: [],
+    equityAwards: [
+      tx({ type: 'EQUITY_AWARD', quantity: 100, price: 10, tradeDate: '2025-07-26' }),
+    ],
+    endingValue: 1200,
+    asOf: AS_OF,
+  })
+  close(r.xirr, 0.2, 0.001)
+  close(r.simpleReturn, 0.2)
+  close(r.netContribution, 0)
+  close(r.equityAwardContribution, 1000)
+  close(r.totalContribution, 1000)
+  assert.equal(r.flowCount, 1)
+  assert.equal(r.firstFlowDate, '2025-07-26')
 })
 
 test('分两次入金：XIRR 高于简单收益率，且可手工验算', () => {
@@ -378,6 +503,35 @@ test('没录过现金流水时，买卖净额不能被当成现金计入总资�
   const futu = result.platforms.find((p) => p.platformName === '富途')!
   close(futu.cashBalance, 0)
   close(futu.totalAssets, 1200)
+})
+
+/*
+ * 上一条的变体：账户里多了一笔股权激励。
+ *
+ * 归属本身不动现金，可它不能把买入带来的未知一并「洗白」——账户里只要还有买卖，
+ * 我们就仍然不知道用户往里转了多少钱。判据是「有没有未知的现金进出」，
+ * 而不是「有没有股权激励」：后者会让上面那条兜底在混合账户里整条失效。
+ */
+test('有股权激励但也有买入时，现金仍然算未录入', () => {
+  const transactions = [
+    tx({ type: 'BUY', quantity: 10, price: 100, tradeDate: '2026-01-05' }),
+    tx({ type: 'EQUITY_AWARD', quantity: 5, price: 100, tradeDate: '2026-02-05' }),
+  ]
+  const led = computeCashLedger(transactions, [])
+  close(led.balance, -1000, 0.005, '归属不进现金，余额还是买入那 −1000')
+  assert.equal(led.tracked, false, '买入的现金来源未知，不因为存在归属就变成已知')
+
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map([['AAPL', quote('AAPL', 120)]]),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+    cash: led,
+  })
+
+  close(result.summary.cashBalance, 0, 0.005, '不能把 −1000 当成真实余额')
+  close(result.summary.totalAssets, 1800, 0.005, '总资产 = 15 股 × 120，不被买卖净额压低')
+  assert.equal(result.summary.cashTracked, false)
 })
 
 test('只有现金、没有持仓的平台也要出现在分布里', () => {

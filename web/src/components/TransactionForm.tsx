@@ -27,8 +27,9 @@ interface FormState {
 }
 
 /**
- * 三个数值字段在分红语境下换一套含义：
- * 数量 → 除权日持股数、成交价 → 每股股息、费用 → 预扣税。
+ * 三个数值字段在分红和股权激励语境下各换一套含义：
+ * 分红——数量 → 除权日持股数、成交价 → 每股股息、费用 → 预扣税；
+ * 股权激励——数量 → 到账股数、成交价 → 归属日公允价值、费用恒为 0（不出现）。
  * 只换文案不换字段，后端存的是同一组列。
  */
 const LABELS = {
@@ -39,6 +40,13 @@ const LABELS = {
     qty: '除权日持股数',
     price: '每股股息（含税）',
     fee: '预扣税（可选）',
+  },
+  EQUITY_AWARD: {
+    date: '归属 / 到账日',
+    qty: '到账股数',
+    price: '归属日每股公允价值',
+    // 费用字段不渲染，后端也拒收非 0 值；留着占位是为了类型完整
+    fee: '费用（股权激励恒为 0）',
   },
 } as const satisfies Record<TransactionType, unknown>
 
@@ -80,21 +88,37 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }))
 
+  /**
+   * 切换类型时顺带把「上一个类型才成立的输入」清掉。
+   *
+   * 目前只有费用一项：它在买卖下是佣金、分红下是预扣税，到了股权激励下不存在——
+   * 字段本身会从表单里消失，留在 state 里的旧值就再也没有机会被看到或改掉，
+   * 却仍然会被提交。切回买入时费用是空的，用户重新填一遍，比替他记住一个
+   * 换了语境的数字要安全。
+   */
+  const setType = (type: TransactionType) =>
+    setForm((f) => ({ ...f, type, fee: type === 'EQUITY_AWARD' ? '' : f.fee }))
+
   const isDividend = form.type === 'DIVIDEND'
+  const isAward = form.type === 'EQUITY_AWARD'
   const label = LABELS[form.type]
 
   const qty = Number(form.quantity)
   const price = Number(form.price)
-  const fee = Number(form.fee || 0)
+  // 股权激励入账不产生买入费用，后端拒收非 0 值。切换过来时把原类型填过的费用丢掉，
+  // 而不是留在 state 里等着提交——切回买入时用户会重新看到它并自己决定。
+  const fee = isAward ? 0 : Number(form.fee || 0)
   const amountValid = Number.isFinite(qty) && Number.isFinite(price) && qty > 0
   // 买入实际支出 = 股数×价格 + 费用；卖出实际到手 = 股数×价格 − 费用
   // 分红同卖出：股息总额 − 预扣税 = 税后到手
+  // 股权激励没有现金进出，gross 是归属价值本身，既是成本也是投入
   const gross = amountValid ? qty * price : 0
   const net = form.type === 'BUY' ? gross + fee : gross - fee
 
-  // 卖出查当日可卖股数；分红查除权日持股数（用来核对填的股数对不对）
+  // 卖出查当日可卖股数；分红查除权日持股数（用来核对填的股数对不对）。
+  // 买入和股权激励都是往账户里加股票，查不出有意义的参照数。
   useEffect(() => {
-    if (form.type === 'BUY' || !form.symbol.trim() || !form.platformId) {
+    if (form.type === 'BUY' || form.type === 'EQUITY_AWARD' || !form.symbol.trim() || !form.platformId) {
       setAvailable(null)
       return
     }
@@ -130,7 +154,14 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
     setError(null)
     if (!form.platformId) return setError('请选择平台')
     if (!form.symbol.trim()) return setError('请填写股票代码')
-    if (!(qty > 0)) return setError(isDividend ? '除权日持股数必须大于 0' : '数量必须大于 0')
+    if (!(qty > 0)) {
+      return setError(
+        isDividend ? '除权日持股数必须大于 0' : isAward ? '到账股数必须大于 0' : '数量必须大于 0',
+      )
+    }
+    // 公允价值为 0 意味着这笔归属没有成本基准，收益率会把整段涨幅算成投资收益。
+    // 后端同样按 exclusiveMin 拒收，这里先说清楚。
+    if (isAward && !(price > 0)) return setError('归属日每股公允价值必须大于 0')
     if (!Number.isFinite(price) || price < 0) {
       return setError(isDividend ? '每股股息不能为负' : '价格不能为负')
     }
@@ -143,6 +174,7 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
       tradeDate: form.tradeDate,
       quantity: qty,
       price,
+      // isAward 时 fee 已经在上面归 0，这里显式发送，不依赖后端补默认值
       fee,
       note: form.note.trim() || null,
     }
@@ -187,7 +219,9 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
             value={form.tradeDate}
             onChange={(e) => set('tradeDate', e.target.value)}
           />
-          <span className="field__hint">{isDividend ? '按除权日记，不是到账日' : ''}</span>
+          <span className="field__hint">
+            {isDividend ? '按除权日记，不是到账日' : isAward ? '股票到账的那天' : ''}
+          </span>
         </div>
 
         <div className="field">
@@ -233,13 +267,20 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
           <select
             id={fid('type')}
             value={form.type}
-            onChange={(e) => set('type', e.target.value as TransactionType)}
+            onChange={(e) => setType(e.target.value as TransactionType)}
           >
             <option value="BUY">买入</option>
             <option value="SELL">卖出</option>
             <option value="DIVIDEND">分红</option>
+            <option value="EQUITY_AWARD">股权激励</option>
           </select>
-          <span className="field__hint">{isDividend ? '不改变持股数和成本价' : ''}</span>
+          <span className="field__hint">
+            {isDividend
+              ? '不改变持股数和成本价'
+              : isAward
+                ? '增加持股和成本，不扣减账户现金'
+                : ''}
+          </span>
         </div>
 
         <div className="field">
@@ -254,7 +295,13 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
               step="any"
               min="0"
               value={form.quantity}
-              placeholder={isDividend ? '除权日当天持有多少股' : '支持碎股，如 1.5'}
+              placeholder={
+                isDividend
+                  ? '除权日当天持有多少股'
+                  : isAward
+                    ? '扣税后实际到账的股数'
+                    : '支持碎股，如 1.5'
+              }
               onChange={(e) => set('quantity', e.target.value)}
             />
             {/* 除权日持股数几乎总是等于系统算出来的持仓，给个一键填入省得手抄 */}
@@ -291,37 +338,25 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
             step="any"
             min="0"
             value={form.price}
-            placeholder={isDividend ? '如 0.25' : '如 200.50'}
+            placeholder={isDividend ? '如 0.25' : isAward ? '归属当天的市价' : '如 200.50'}
             onChange={(e) => set('price', e.target.value)}
           />
-          <span className="field__hint">
-            {isDividend && amountValid ? `股息总额 ${formatMoney(gross)}` : ''}
-          </span>
-        </div>
-
-        <div className="field">
-          <label className="field__label" htmlFor={fid('fee')}>
-            {label.fee}
-          </label>
-          <input
-            id={fid('fee')}
-            type="number"
-            inputMode="decimal"
-            step="any"
-            min="0"
-            value={form.fee}
-            placeholder={isDividend ? '美股非美国居民通常预扣 30%' : '0'}
-            onChange={(e) => set('fee', e.target.value)}
-          />
-          <span
-            className={`field__hint field__hint--amount${taxTooBig ? ' field__hint--warn' : ''}`}
-          >
-            {taxTooBig ? (
-              '预扣税不能超过股息总额'
-            ) : amountValid ? (
+          {/* 股权激励这一格是整个表单里最容易填错的：它既是成本基准，又是收益率的分母，
+            * 但账户里一分钱都没少——不说清楚就会被当成「凭空多出来的收益」。 */}
+          <span className={`field__hint${isAward ? ' field__hint--amount' : ''}`}>
+            {isDividend && amountValid ? (
+              `股息总额 ${formatMoney(gross)}`
+            ) : isAward ? (
               <>
-                {form.type === 'BUY' ? '本次支出 ' : isDividend ? '税后到手 ' : '本次到手 '}
-                <strong>{formatMoney(net)}</strong>
+                {amountValid ? (
+                  <>
+                    归属价值 <strong>{formatMoney(gross)}</strong>
+                    {' · '}
+                  </>
+                ) : (
+                  ''
+                )}
+                用于计算持仓成本和归属后的投资收益，不会扣减账户现金。
               </>
             ) : (
               ''
@@ -329,13 +364,50 @@ export function TransactionForm({ platforms, editing, onClose, onSaved }: Props)
           </span>
         </div>
 
-        <div className="field">
+        {/* 股权激励整格不渲染费用：入账不产生佣金，后端也拒收非 0 值。
+          * 摆一个禁用的空输入框只会让人以为「这里本该能填点什么」。
+          * 归属价值那个数已经挪到价格字段的说明里，这一格没有别的内容要承担。 */}
+        {!isAward && (
+          <div className="field">
+            <label className="field__label" htmlFor={fid('fee')}>
+              {label.fee}
+            </label>
+            <input
+              id={fid('fee')}
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              value={form.fee}
+              placeholder={isDividend ? '美股非美国居民通常预扣 30%' : '0'}
+              onChange={(e) => set('fee', e.target.value)}
+            />
+            <span
+              className={`field__hint field__hint--amount${taxTooBig ? ' field__hint--warn' : ''}`}
+            >
+              {taxTooBig ? (
+                '预扣税不能超过股息总额'
+              ) : amountValid ? (
+                <>
+                  {form.type === 'BUY' ? '本次支出 ' : isDividend ? '税后到手 ' : '本次到手 '}
+                  <strong>{formatMoney(net)}</strong>
+                </>
+              ) : (
+                ''
+              )}
+            </span>
+          </div>
+        )}
+
+        {/* 少了费用格时备注独占一行，免得它孤零零地占着左半格 */}
+        <div className={`field${isAward ? ' form-grid--full' : ''}`}>
           <label className="field__label" htmlFor={fid('note')}>
             备注（可选）
           </label>
           <input
             id={fid('note')}
             value={form.note}
+            placeholder={isAward ? 'RSU 批次、归属期等，例如 2026 Q1 归属' : ''}
             onChange={(e) => set('note', e.target.value)}
           />
           <span className="field__hint" />

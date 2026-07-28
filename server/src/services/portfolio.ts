@@ -41,10 +41,14 @@ export interface FundsOverview {
 }
 
 export async function getFundsOverview(): Promise<FundsOverview> {
+  const transactions = allLotInputs()
   const portfolio = await getPortfolio()
   const returns = computeReturns({
     cashFlows: allCashFlowInputs(),
+    equityAwards: transactions,
     endingValue: portfolio.summary.totalAssets,
+    endingValueReliable:
+      portfolio.summary.cashTracked && !portfolio.summary.hasMissingPrice,
     asOf: todayLocal(),
   })
   return { returns, summary: portfolio.summary, platforms: portfolio.platforms }

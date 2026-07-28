@@ -20,11 +20,23 @@ interface Filter {
 
 const EMPTY_FILTER: Filter = { symbol: '', platformId: '', type: '', from: '', to: '' }
 
-/** 流水类型的展示口径：标签文字 + 胶囊配色 */
-const TYPE_META: Record<TransactionType, { label: string; className: string }> = {
-  BUY: { label: '买入', className: 'tag--buy' },
-  SELL: { label: '卖出', className: 'tag--sell' },
-  DIVIDEND: { label: '分红', className: 'tag--dividend' },
+/**
+ * 流水类型的展示口径：标签文字 + 胶囊配色 + 金额列的含义。
+ *
+ * `amount` 说明这一行的金额是什么，四种类型各不相同——买入是支出、卖出是到手、
+ * 分红是税后到手、股权激励是归属价值（不动现金）。混成一句「金额」会让人
+ * 把归属价值读成一笔买入支出。
+ */
+const TYPE_META: Record<
+  TransactionType,
+  { label: string; className: string; amount: string }
+> = {
+  BUY: { label: '买入', className: 'tag--buy', amount: '本次支出' },
+  SELL: { label: '卖出', className: 'tag--sell', amount: '本次到手' },
+  DIVIDEND: { label: '分红', className: 'tag--dividend', amount: '税后到手' },
+  // 股权激励既不是买也不是卖，也不是分红——用中性描边档，同 tag--cash-minor 的理由：
+  // 它没有方向，涂红绿会在「绿涨红跌」开关上线时传达一个不存在的方向。
+  EQUITY_AWARD: { label: '股权激励', className: 'tag--award', amount: '归属价值' },
 }
 
 export function Transactions() {
@@ -56,8 +68,9 @@ export function Transactions() {
   }, [data?.platforms])
 
   const remove = (t: Transaction) => {
+    const meta = TYPE_META[t.type]
     confirm({
-      title: t.type === 'DIVIDEND' ? '删除分红' : '删除交易',
+      title: `删除${meta.label}`,
       danger: true,
       confirmLabel: '删除',
       message:
@@ -68,10 +81,17 @@ export function Transactions() {
             <br />
             删除后总回报里的累计分红会相应减少。
           </>
+        ) : t.type === 'EQUITY_AWARD' ? (
+          <>
+            确定删除 <strong>{t.tradeDate}</strong> 这笔 <strong>{t.symbol}</strong> 股权激励
+            （{formatQty(t.quantity)} 股 × {formatPrice(t.price)}/股）？
+            <br />
+            删除后持仓和成本会相应减少，资金页的总投入与收益率也会跟着变。
+          </>
         ) : (
           <>
             确定删除 <strong>{t.tradeDate}</strong> 这笔 <strong>{t.symbol}</strong>{' '}
-            {t.type === 'BUY' ? '买入' : '卖出'}
+            {meta.label}
             （{formatQty(t.quantity)} 股 @ {formatPrice(t.price)}）？
             <br />
             删除后所有持仓和盈亏数字会重新计算。
@@ -176,6 +196,7 @@ export function Transactions() {
             <option value="BUY">买入</option>
             <option value="SELL">卖出</option>
             <option value="DIVIDEND">分红</option>
+            <option value="EQUITY_AWARD">股权激励</option>
           </select>
         </div>
         <div className="field">
@@ -227,9 +248,10 @@ export function Transactions() {
             <tbody>
               {data?.txs.items.map((t) => {
                 const gross = t.quantity * t.price
-                // 买入是支出，卖出是到手，分红是税后到手——都用同一列展示净额
-                const net = t.type === 'BUY' ? gross + t.fee : gross - t.fee
                 const meta = TYPE_META[t.type]
+                // 买入是支出，卖出是到手，分红是税后到手——都用同一列展示净额。
+                // 股权激励没有现金进出，这一列是归属价值本身（fee 恒为 0，不参与）。
+                const net = t.type === 'BUY' ? gross + t.fee : t.type === 'EQUITY_AWARD' ? gross : gross - t.fee
                 return (
                   <tr key={t.id}>
                     <td className="tnum">{t.tradeDate}</td>
@@ -243,7 +265,17 @@ export function Transactions() {
                     <td className="tnum">{formatQty(t.quantity)}</td>
                     <td className="tnum">{formatPrice(t.price)}</td>
                     <td className="tnum">{t.fee ? formatMoney(t.fee) : '—'}</td>
-                    <td className="tnum">{formatMoney(net)}</td>
+                    {/* 归属价值不是现金流，必须直接显示语义；title 只作为其他类型的补充说明。 */}
+                    <td title={meta.amount}>
+                      {t.type === 'EQUITY_AWARD' ? (
+                        <span className="tx-amount">
+                          <span className="tx-amount__label">归属价值</span>
+                          <span className="tnum">{formatMoney(net)}</span>
+                        </span>
+                      ) : (
+                        <span className="tnum">{formatMoney(net)}</span>
+                      )}
+                    </td>
                     <td className="tx-note" title={t.note ?? ''}>
                       {t.note ?? ''}
                     </td>

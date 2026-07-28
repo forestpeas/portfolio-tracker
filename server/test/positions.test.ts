@@ -42,6 +42,29 @@ test('分批买入按加权平均计算均价，费用计入成本', () => {
   close(lot.totalBought, 15)
 })
 
+test('股权激励按归属日公允价值计入持仓成本，并与普通买入加权', () => {
+  const [lot] = buildLots([
+    tx({ type: 'EQUITY_AWARD', quantity: 10, price: 80, tradeDate: '2026-01-02' }),
+    tx({ type: 'BUY', quantity: 5, price: 100, fee: 1, tradeDate: '2026-02-02' }),
+  ])
+  close(lot.quantity, 15)
+  close(lot.costBasis, 1301)
+  close(lot.avgCost, 1301 / 15)
+  close(lot.totalBought, 15)
+})
+
+test('股权激励到账股数可以卖出，并计入指定日期的可用持仓', () => {
+  const transactions = [
+    tx({ type: 'EQUITY_AWARD', quantity: 10, price: 80, tradeDate: '2026-01-02' }),
+    tx({ type: 'SELL', quantity: 6, price: 100, tradeDate: '2026-02-02' }),
+  ]
+  assert.equal(findOversell(transactions), null)
+  close(availableQuantity(transactions, 'AAPL', 1, '2026-01-15'), 10)
+  close(availableQuantity(transactions, 'AAPL', 1, '2026-03-01'), 4)
+  const [lot] = buildLots(transactions)
+  close(lot.realizedPnl, 120)
+})
+
 test('部分卖出：已实现盈亏扣两端费用，剩余均价不变', () => {
   const lots = buildLots([
     tx({ type: 'BUY', quantity: 10, price: 200, fee: 1, tradeDate: '2026-01-02' }),
