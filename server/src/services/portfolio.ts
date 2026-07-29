@@ -62,13 +62,17 @@ export interface HoldingDetail {
 
 /** 单标的明细：持仓 + 该标的全部流水 */
 export async function getHoldingDetail(symbol: string): Promise<HoldingDetail> {
-  const lots: Lot[] = buildLots(allLotInputs()).filter((l) => l.symbol === symbol)
-  const quotes = await getQuotes(lots.length ? [symbol] : [])
+  const transactions = allLotInputs()
+  const allLots: Lot[] = buildLots(transactions)
+  const targetLots = allLots.filter((l) => l.symbol === symbol)
+  const quotes = await getQuotes(targetLots.length ? [symbol] : [])
   const result = aggregate({
-    lots,
+    // 覆盖状态依赖同平台正股和现金，必须用完整组合计算后再取目标合约。
+    lots: allLots,
     quotes,
     platformNames: platformNameMap(),
     instrumentNames: nameMap(),
+    cash: computeCashLedger(transactions, allCashFlowInputs()),
   })
   const holding =
     result.holdings.find((h) => h.symbol === symbol) ??

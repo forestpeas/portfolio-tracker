@@ -177,11 +177,19 @@ export interface TxInput {
   note: string | null
 }
 
-function prepareInstrument(input: Pick<TxInput, 'symbol' | 'type' | 'quantity'>): void {
+function prepareInstrument(input: TxInput): void {
   const option = parseOccSymbol(input.symbol)
-  const terminal = input.type === 'EXPIRE' || input.type === 'EXERCISE'
+  const terminal = input.type === 'EXPIRE' || input.type === 'EXERCISE' || input.type === 'ASSIGN'
+  const optionTrade = input.type === 'BUY_TO_OPEN' || input.type === 'SELL_TO_CLOSE' ||
+    input.type === 'SELL_TO_OPEN' || input.type === 'BUY_TO_CLOSE'
   if (terminal && option === null) {
-    throw unprocessable('到期或行权事件只能用于标准 OCC 期权合约')
+    throw unprocessable('期权终结事件只能用于标准 OCC 期权合约')
+  }
+  if (optionTrade && option === null) {
+    throw unprocessable('期权开仓或平仓方向只能用于标准 OCC 期权合约')
+  }
+  if (option !== null && (input.type === 'BUY' || input.type === 'SELL')) {
+    throw unprocessable('期权交易必须明确选择买入开仓、卖出平仓、卖出开仓或买入平仓')
   }
   if (
     option !== null &&
@@ -191,6 +199,13 @@ function prepareInstrument(input: Pick<TxInput, 'symbol' | 'type' | 'quantity'>)
   }
   if (option !== null && !Number.isInteger(input.quantity)) {
     throw unprocessable('标准美股期权必须按整张录入，张数不能包含小数')
+  }
+  if (
+    option !== null &&
+    input.type === 'SELL_TO_OPEN' &&
+    input.fee > input.quantity * input.price * 100
+  ) {
+    throw unprocessable('卖出开仓费用不能超过收到的权利金总额')
   }
   if (option !== null) upsertOptionInstrument({ symbol: input.symbol, ...option })
 }

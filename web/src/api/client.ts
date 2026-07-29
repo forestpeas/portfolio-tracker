@@ -86,15 +86,25 @@ export const api = {
   updateTransaction: (id: number, input: TransactionInput) =>
     request<Transaction>(`/transactions/${id}`, { method: 'PATCH', body: body(input) }),
   deleteTransaction: (id: number) => request<void>(`/transactions/${id}`, { method: 'DELETE' }),
+  /**
+   * 某平台某标的在指定日期时还能减多少。
+   *
+   * `type` 决定问的是哪一边：不传或传卖出类方向时返回多头可减数量，
+   * 传 BUY_TO_CLOSE / ASSIGN 时返回空头的绝对张数，传 EXPIRE 时返回
+   * 当前持仓的绝对值（到期两个方向都能终结）。不传的话空头会一律得到 0，
+   * 表单会显示「当前可用 0 张」并把合法的回补当成超量。
+   */
   availableQuantity: (
     symbol: string,
     platformId: number,
     tradeDate?: string,
     excludeId?: number,
+    type?: TransactionType,
   ) => {
     const qs = new URLSearchParams({ symbol, platformId: String(platformId) })
     if (tradeDate) qs.set('tradeDate', tradeDate)
     if (excludeId !== undefined) qs.set('excludeId', String(excludeId))
+    if (type) qs.set('type', type)
     return request<{ symbol: string; platformId: number; available: number }>(
       `/transactions/available?${qs}`,
     )

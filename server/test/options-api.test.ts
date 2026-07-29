@@ -14,7 +14,6 @@ const { transactionsRouter } = await import('../src/routes/transactions.ts')
 const { quotesRouter } = await import('../src/routes/quotes.ts')
 const { portfolioRouter } = await import('../src/routes/portfolio.ts')
 const { getQuotes } = await import('../src/services/quotes.ts')
-const { allLotInputs, getTransaction } = await import('../src/repo/transactions.ts')
 const { upsertInstrument } = await import('../src/repo/instruments.ts')
 const { HttpError } = await import('../src/util/http-error.ts')
 
@@ -77,7 +76,7 @@ async function createTransaction(input: Record<string, unknown>) {
     body: JSON.stringify({
       platformId,
       symbol: OPTION_SYMBOL,
-      type: 'BUY',
+      type: 'BUY_TO_OPEN',
       tradeDate: '2026-01-02',
       quantity: 1,
       price: 5,
@@ -85,6 +84,13 @@ async function createTransaction(input: Record<string, unknown>) {
       ...input,
     }),
   })
+}
+
+function close(actual: number, expected: number, message?: string): void {
+  assert.ok(
+    Math.abs(actual - expected) < 0.005,
+    message ?? `expected ${expected}, got ${actual}`,
+  )
 }
 
 test('OCC 代码通过 URL 路径和查询参数往返，手动价驱动 100 倍估值', async () => {
@@ -153,8 +159,8 @@ test('期权终结事件拒绝错误标的、非零价格费用和超量数量',
 
 test('标准期权拒绝小数张数', async () => {
   for (const input of [
-    { type: 'BUY', quantity: 0.5 },
-    { type: 'SELL', quantity: 1.25 },
+    { type: 'BUY_TO_OPEN', quantity: 0.5 },
+    { type: 'SELL_TO_CLOSE', quantity: 1.25 },
     { type: 'EXPIRE', quantity: 0.5, price: 0, fee: 0 },
   ]) {
     const result = await createTransaction(input)
@@ -180,100 +186,175 @@ test('可用张数查询可排除正在编辑的流水', async () => {
   assert.equal(excluding.body.available, 0)
 })
 
+test('可用张数查询按期权平仓或终结方向区分多头与空头', async () => {
+  const shortSymbol = 'ADBE  290119P00400000'
+  const longSymbol = 'ADBE  290119C00400000'
+  const transactionIds: number[] = []
+  try {
+    const shortOpen = await createTransaction({
+      symbol: shortSymbol,
+      type: 'SELL_TO_OPEN',
+      tradeDate: '2028-01-02',
+      quantity: 2,
+    })
+    assert.equal(shortOpen.status, 201)
+    transactionIds.push(shortOpen.body.id)
+
+    const shortClose = await createTransaction({
+      symbol: shortSymbol,
+      type: 'BUY_TO_CLOSE',
+      tradeDate: '2028-01-03',
+      quantity: 1,
+      price: 2,
+    })
+    assert.equal(shortClose.status, 201)
+    transactionIds.push(shortClose.body.id)
+
+    const encodedShort = encodeURIComponent(shortSymbol)
+    const shortCases = [
+      [undefined, 0],
+      ['BUY_TO_CLOSE', 1],
+      ['ASSIGN', 1],
+      ['EXPIRE', 1],
+      ['SELL_TO_CLOSE', 0],
+      ['EXERCISE', 0],
+      ['SELL', 0],
+    ] as const
+    for (const [type, expected] of shortCases) {
+      const suffix = type ? `&type=${type}` : ''
+      const result = await json(
+        `/api/transactions/available?symbol=${encodedShort}&platformId=${platformId}${suffix}`,
+      )
+      assert.equal(result.status, 200)
+      assert.equal(result.body.available, expected, type ?? '未传方向')
+    }
+
+    const excludingClose = await json(
+      `/api/transactions/available?symbol=${encodedShort}&platformId=${platformId}` +
+      `&type=BUY_TO_CLOSE&excludeId=${shortClose.body.id}`,
+    )
+    assert.equal(excludingClose.status, 200)
+    assert.equal(excludingClose.body.available, 2)
+
+    const longOpen = await createTransaction({
+      symbol: longSymbol,
+      type: 'BUY_TO_OPEN',
+      tradeDate: '2028-01-02',
+      quantity: 2,
+    })
+    assert.equal(longOpen.status, 201)
+    transactionIds.push(longOpen.body.id)
+
+    const encodedLong = encodeURIComponent(longSymbol)
+    for (const type of ['SELL', 'SELL_TO_CLOSE', 'EXERCISE', 'EXPIRE'] as const) {
+      const result = await json(
+        `/api/transactions/available?symbol=${encodedLong}&platformId=${platformId}&type=${type}`,
+      )
+      assert.equal(result.status, 200)
+      assert.equal(result.body.available, 2, type)
+    }
+    for (const type of ['BUY_TO_CLOSE', 'ASSIGN'] as const) {
+      const result = await json(
+        `/api/transactions/available?symbol=${encodedLong}&platformId=${platformId}&type=${type}`,
+      )
+      assert.equal(result.status, 200)
+      assert.equal(result.body.available, 0, type)
+    }
+
+    const openingDirection = await json(
+      `/api/transactions/available?symbol=${encodedLong}&platformId=${platformId}&type=SELL_TO_OPEN`,
+    )
+    assert.equal(openingDirection.status, 400)
+    assert.match(openingDirection.body.error, /减仓方向 只能是/)
+  } finally {
+    const remove = db.prepare('DELETE FROM transactions WHERE id = ?')
+    for (const id of transactionIds) remove.run(id)
+  }
+})
+
 test('普通股票代码筛选同时返回以它为正股的期权流水', async () => {
   const optionSymbol = 'GOOG  280121C00200000'
   upsertInstrument({ symbol: 'GOOG' })
-  const stock = await createTransaction({ symbol: 'GOOG', tradeDate: '2027-02-01' })
+  const stock = await createTransaction({ symbol: 'GOOG', type: 'BUY', tradeDate: '2027-02-01' })
   const option = await createTransaction({ symbol: optionSymbol, tradeDate: '2027-02-02' })
-  assert.equal(stock.status, 201)
-  assert.equal(option.status, 201)
+  try {
+    assert.equal(stock.status, 201)
+    assert.equal(option.status, 201)
 
-  const byUnderlying = await json('/api/transactions?symbol=GOOG')
-  assert.equal(byUnderlying.status, 200)
-  assert.equal(byUnderlying.body.total, 2)
-  assert.deepEqual(
-    new Set(byUnderlying.body.items.map((item: { symbol: string }) => item.symbol)),
-    new Set(['GOOG', optionSymbol]),
-  )
+    const byUnderlying = await json('/api/transactions?symbol=GOOG')
+    assert.equal(byUnderlying.status, 200)
+    assert.equal(byUnderlying.body.total, 2)
+    assert.deepEqual(
+      new Set(byUnderlying.body.items.map((item: { symbol: string }) => item.symbol)),
+      new Set(['GOOG', optionSymbol]),
+    )
 
-  const exactOption = await json(
-    `/api/transactions?symbol=${encodeURIComponent(optionSymbol)}`,
-  )
-  assert.equal(exactOption.status, 200)
-  assert.equal(exactOption.body.total, 1)
-  assert.equal(exactOption.body.items[0].symbol, optionSymbol)
+    const exactOption = await json(
+      `/api/transactions?symbol=${encodeURIComponent(optionSymbol)}`,
+    )
+    assert.equal(exactOption.status, 200)
+    assert.equal(exactOption.body.total, 1)
+    assert.equal(exactOption.body.items[0].symbol, optionSymbol)
+  } finally {
+    if (stock.status === 201) {
+      db.prepare('DELETE FROM transactions WHERE id = ?').run(stock.body.id)
+    }
+    if (option.status === 201) {
+      db.prepare('DELETE FROM transactions WHERE id = ?').run(option.body.id)
+    }
+  }
 })
 
 test('把现有买入改为终结事件时不能沿用原成交价', async () => {
   upsertInstrument({ symbol: 'MSFT' })
   const created = await createTransaction({
     symbol: 'MSFT',
+    type: 'BUY',
     tradeDate: '2026-02-01',
     quantity: 2,
     price: 100,
     fee: 0,
   })
   assert.equal(created.status, 201)
-  assert.equal(created.body.assetClass, 'STOCK')
-  assert.equal(created.body.multiplier, 1)
-  assert.equal(created.body.underlyingSymbol, null)
-  assert.equal(created.body.expiry, null)
-  assert.equal(created.body.strike, null)
-  assert.equal(created.body.optionRight, null)
+  try {
+    assert.equal(created.body.assetClass, 'STOCK')
+    assert.equal(created.body.multiplier, 1)
+    assert.equal(created.body.underlyingSymbol, null)
+    assert.equal(created.body.expiry, null)
+    assert.equal(created.body.strike, null)
+    assert.equal(created.body.optionRight, null)
 
-  const patched = await json(`/api/transactions/${created.body.id}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ symbol: OPTION_SYMBOL, type: 'EXPIRE' }),
-  })
-  assert.equal(patched.status, 422)
-  assert.match(patched.body.error, /价格必须为 0/)
+    const patched = await json(`/api/transactions/${created.body.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ symbol: OPTION_SYMBOL, type: 'EXPIRE' }),
+    })
+    assert.equal(patched.status, 422)
+    assert.match(patched.body.error, /价格必须为 0/)
+  } finally {
+    db.prepare('DELETE FROM transactions WHERE id = ?').run(created.body.id)
+  }
 })
 
-test('读取缺少标的元数据的流水时只把严格合法的 OCC 代码识别为期权', async () => {
+test('数据库拒绝重新写入缺少元数据的 OCC BUY，非 OCC 代码仍按股票保存', () => {
   const insert = db.prepare(
     `INSERT INTO transactions
        (platform_id, symbol, type, trade_date, quantity, price, fee, note, created_at, updated_at)
      VALUES (@platformId, @symbol, 'BUY', '2026-03-01', 1, 2, 0, NULL, 'x', 'x')`,
   )
-  const option = insert.run({ platformId, symbol: 'MSFT  271218P00005125' })
-
-  const validResult = getTransaction(Number(option.lastInsertRowid))
-  assert.ok(validResult)
-  assert.equal(validResult.assetClass, 'OPTION')
-  assert.equal(validResult.multiplier, 100)
-  assert.equal(validResult.underlyingSymbol, 'MSFT')
-  assert.equal(validResult.expiry, '2027-12-18')
-  assert.equal(validResult.strike, 5.125)
-  assert.equal(validResult.optionRight, 'PUT')
-
-  const validLotInput = allLotInputs().find((item) => item.id === Number(option.lastInsertRowid))
-  assert.ok(validLotInput)
-  assert.equal(validLotInput.assetClass, 'OPTION')
-  assert.equal(validLotInput.multiplier, 100)
-
-  const manual = await json(`/api/quotes/${encodeURIComponent('MSFT  271218P00005125')}/manual`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ price: 3 }),
-  })
-  assert.equal(manual.status, 200)
-  const detail = await json(
-    `/api/portfolio/holdings/${encodeURIComponent('MSFT  271218P00005125')}`,
+  assert.throws(
+    () => insert.run({ platformId, symbol: 'MSFT  271218P00005125' }),
+    /CHECK constraint/,
   )
-  assert.equal(detail.status, 200)
-  assert.equal(detail.body.holding.costBasis, 200)
-  assert.equal(detail.body.holding.marketValue, 300)
 
   const invalid = insert.run({ platformId, symbol: 'MSFT  271332P00005125' })
-  const invalidResult = getTransaction(Number(invalid.lastInsertRowid))
-  assert.ok(invalidResult)
-  assert.equal(invalidResult.assetClass, 'STOCK')
-  assert.equal(invalidResult.multiplier, 1)
-  assert.equal(invalidResult.underlyingSymbol, null)
-  assert.equal(invalidResult.expiry, null)
-  assert.equal(invalidResult.strike, null)
-  assert.equal(invalidResult.optionRight, null)
+  try {
+    const invalidResult = db.prepare('SELECT symbol, type FROM transactions WHERE id = ?')
+      .get(invalid.lastInsertRowid)
+    assert.deepEqual(invalidResult, { symbol: 'MSFT  271332P00005125', type: 'BUY' })
+  } finally {
+    db.prepare('DELETE FROM transactions WHERE id = ?').run(invalid.lastInsertRowid)
+  }
 })
 
 test('期权无手动价时忽略历史自动缓存，也不请求股票行情源', async () => {
@@ -315,4 +396,226 @@ test('期权无手动价时忽略历史自动缓存，也不请求股票行情�
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('卖出开仓、买入平仓与指派通过 API 落库并使用显式方向', async () => {
+  const symbol = 'META  280121P00400000'
+  const opened = await createTransaction({
+    symbol,
+    type: 'SELL_TO_OPEN',
+    tradeDate: '2027-01-02',
+    quantity: 1,
+    price: 5,
+    fee: 0.65,
+  })
+  assert.equal(opened.status, 201)
+  assert.equal(opened.body.type, 'SELL_TO_OPEN')
+
+  const filtered = await json('/api/transactions?type=SELL_TO_OPEN')
+  assert.equal(filtered.status, 200)
+  assert.ok(filtered.body.items.some((item: { id: number }) => item.id === opened.body.id))
+
+  const excessive = await createTransaction({
+    symbol,
+    type: 'BUY_TO_CLOSE',
+    tradeDate: '2027-01-03',
+    quantity: 2,
+    price: 2,
+    fee: 0.65,
+  })
+  assert.equal(excessive.status, 422)
+
+  const assigned = await createTransaction({
+    symbol,
+    type: 'ASSIGN',
+    tradeDate: '2028-01-21',
+    quantity: 1,
+    price: 0,
+    fee: 0,
+  })
+  assert.equal(assigned.status, 201)
+  assert.equal(assigned.body.type, 'ASSIGN')
+})
+
+test('卖出开仓后成功买入平仓，API 返回归零持仓、已实现盈利和净现金', async () => {
+  const symbol = 'CRM   290119P00200000'
+  const encoded = encodeURIComponent(symbol)
+  const funding = db.prepare(
+    `INSERT INTO cash_flows
+       (platform_id, type, amount, date, note, created_at, updated_at)
+     VALUES (?, 'DEPOSIT', 1000000, '2020-01-01', '测试期初资金', 'x', 'x')`,
+  ).run(platformId)
+  try {
+    const before = await json('/api/portfolio')
+    assert.equal(before.status, 200)
+    assert.equal(before.body.summary.cashTracked, true)
+
+    const opened = await createTransaction({
+      symbol,
+      type: 'SELL_TO_OPEN',
+      tradeDate: '2028-01-02',
+      quantity: 1,
+      price: 5,
+      fee: 0.65,
+    })
+    assert.equal(opened.status, 201)
+
+    const afterOpen = await json('/api/portfolio')
+    assert.equal(afterOpen.status, 200)
+    close(
+      afterOpen.body.summary.cashBalance - before.body.summary.cashBalance,
+      499.35,
+    )
+
+    const closed = await createTransaction({
+      symbol,
+      type: 'BUY_TO_CLOSE',
+      tradeDate: '2028-01-03',
+      quantity: 1,
+      price: 2,
+      fee: 0.65,
+    })
+    assert.equal(closed.status, 201)
+    assert.equal(closed.body.type, 'BUY_TO_CLOSE')
+
+    const detail = await json(`/api/portfolio/holdings/${encoded}`)
+    assert.equal(detail.status, 200)
+    assert.equal(detail.body.holding.quantity, 0)
+    assert.equal(detail.body.holding.costBasis, 0)
+    close(detail.body.holding.realizedPnl, 298.7)
+
+    const afterClose = await json('/api/portfolio')
+    assert.equal(afterClose.status, 200)
+    close(
+      afterClose.body.summary.cashBalance - before.body.summary.cashBalance,
+      298.7,
+    )
+  } finally {
+    db.prepare('DELETE FROM cash_flows WHERE id = ?').run(funding.lastInsertRowid)
+  }
+})
+
+test('删除或修改卖出开仓时会重放并保护后续买入平仓', async () => {
+  const deleteSymbol = 'ORCL  290119P00200000'
+  const deleteOpen = await createTransaction({
+    symbol: deleteSymbol,
+    type: 'SELL_TO_OPEN',
+    tradeDate: '2028-02-01',
+    quantity: 1,
+  })
+  assert.equal(deleteOpen.status, 201)
+  const deleteClose = await createTransaction({
+    symbol: deleteSymbol,
+    type: 'BUY_TO_CLOSE',
+    tradeDate: '2028-02-02',
+    quantity: 1,
+    price: 2,
+  })
+  assert.equal(deleteClose.status, 201)
+
+  const deleted = await json(`/api/transactions/${deleteOpen.body.id}`, {
+    method: 'DELETE',
+  })
+  assert.equal(deleted.status, 422)
+  assert.match(deleted.body.error, /失效/)
+
+  const quantitySymbol = 'INTC  290119P00050000'
+  const quantityOpen = await createTransaction({
+    symbol: quantitySymbol,
+    type: 'SELL_TO_OPEN',
+    tradeDate: '2028-03-01',
+    quantity: 2,
+  })
+  assert.equal(quantityOpen.status, 201)
+  const quantityClose = await createTransaction({
+    symbol: quantitySymbol,
+    type: 'BUY_TO_CLOSE',
+    tradeDate: '2028-03-02',
+    quantity: 2,
+    price: 2,
+  })
+  assert.equal(quantityClose.status, 201)
+
+  const reduced = await json(`/api/transactions/${quantityOpen.body.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ quantity: 1 }),
+  })
+  assert.equal(reduced.status, 422)
+  assert.match(reduced.body.error, /失效/)
+})
+
+test('把买入平仓日期改到卖出开仓之前时 API 拒绝', async () => {
+  const symbol = 'QCOM  290119P00200000'
+  const opened = await createTransaction({
+    symbol,
+    type: 'SELL_TO_OPEN',
+    tradeDate: '2028-04-02',
+    quantity: 1,
+  })
+  assert.equal(opened.status, 201)
+  const closed = await createTransaction({
+    symbol,
+    type: 'BUY_TO_CLOSE',
+    tradeDate: '2028-04-03',
+    quantity: 1,
+    price: 2,
+  })
+  assert.equal(closed.status, 201)
+
+  const movedEarlier = await json(`/api/transactions/${closed.body.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tradeDate: '2028-04-01' }),
+  })
+  assert.equal(movedEarlier.status, 422)
+  assert.match(movedEarlier.body.error, /买入平仓数量超过空头持仓/)
+})
+
+test('股票拒绝期权方向，期权拒绝含糊 BUY/SELL 和方向错误的终结事件', async () => {
+  const stockOptionAction = await createTransaction({ symbol: 'IBM', type: 'SELL_TO_OPEN' })
+  assert.equal(stockOptionAction.status, 422)
+
+  const ambiguousOption = await createTransaction({ type: 'BUY' })
+  assert.equal(ambiguousOption.status, 422)
+  assert.match(ambiguousOption.body.error, /必须明确选择/)
+
+  const symbol = 'NFLX  280121C00800000'
+  const long = await createTransaction({ symbol, type: 'BUY_TO_OPEN', tradeDate: '2027-01-02' })
+  assert.equal(long.status, 201)
+  const assignLong = await createTransaction({
+    symbol,
+    type: 'ASSIGN',
+    tradeDate: '2028-01-21',
+    price: 0,
+    fee: 0,
+  })
+  assert.equal(assignLong.status, 422)
+
+  const shortSymbol = 'NFLX  280121P00800000'
+  const short = await createTransaction({
+    symbol: shortSymbol,
+    type: 'SELL_TO_OPEN',
+    tradeDate: '2027-01-02',
+  })
+  assert.equal(short.status, 201)
+  const exerciseShort = await createTransaction({
+    symbol: shortSymbol,
+    type: 'EXERCISE',
+    tradeDate: '2028-01-21',
+    price: 0,
+    fee: 0,
+  })
+  assert.equal(exerciseShort.status, 422)
+})
+
+test('卖出开仓费用超过权利金总额时 API 拒绝', async () => {
+  const result = await createTransaction({
+    symbol: 'AMD   280121P00150000',
+    type: 'SELL_TO_OPEN',
+    price: 0.01,
+    fee: 1.01,
+  })
+  assert.equal(result.status, 422)
+  assert.match(result.body.error, /费用不能超过收到的权利金/)
 })

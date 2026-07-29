@@ -53,6 +53,8 @@ export interface CashLedger {
   tracked: boolean
   /** 各平台余额 */
   byPlatform: Map<number, number>
+  /** 能从已录流水完整重建现金的平台。 */
+  trackedPlatforms: Set<number>
 }
 
 function emptyLedger(): CashLedger {
@@ -68,6 +70,7 @@ function emptyLedger(): CashLedger {
     netContribution: 0,
     tracked: false,
     byPlatform: new Map(),
+    trackedPlatforms: new Set(),
   }
 }
 
@@ -90,8 +93,10 @@ export function computeCashLedger(
   // 还缺一笔入金或期初余额，之后的卖出也不能把这段缺口“洗白”。
   type CashEvent = { platformId: number; date: string; delta: number; order: number }
   const events: CashEvent[] = []
+  const knownPlatforms = new Set<number>()
 
   for (const [order, f] of cashFlows.entries()) {
+    knownPlatforms.add(f.platformId)
     events.push({
       platformId: f.platformId,
       date: f.date,
@@ -100,10 +105,14 @@ export function computeCashLedger(
     })
   }
   for (const tx of transactions) {
+    knownPlatforms.add(tx.platformId)
     let delta = 0
     const multiplier = tx.multiplier ?? 1
-    if (tx.type === 'BUY') delta = -(tx.quantity * tx.price * multiplier + tx.fee)
-    else if (tx.type === 'SELL') delta = tx.quantity * tx.price * multiplier - tx.fee
+    if (tx.type === 'BUY' || tx.type === 'BUY_TO_OPEN' || tx.type === 'BUY_TO_CLOSE') {
+      delta = -(tx.quantity * tx.price * multiplier + tx.fee)
+    } else if (tx.type === 'SELL' || tx.type === 'SELL_TO_CLOSE' || tx.type === 'SELL_TO_OPEN') {
+      delta = tx.quantity * tx.price * multiplier - tx.fee
+    }
     else if (tx.type === 'DIVIDEND') delta = tx.quantity * tx.price - tx.fee
     // 归属是实物投入，不是现金事件，但它本身足以说明一个空账户的现金为 0。
     if (delta !== 0) {
@@ -119,13 +128,17 @@ export function computeCashLedger(
   })
 
   const replayBalance = new Map<number, number>()
-  let fullyFunded = true
+  const untrackedPlatforms = new Set<number>()
   for (const event of events) {
     const next = (replayBalance.get(event.platformId) ?? 0) + event.delta
     replayBalance.set(event.platformId, next)
-    if (next < -0.005) fullyFunded = false
+    if (next < -0.005) untrackedPlatforms.add(event.platformId)
   }
-  led.tracked = (transactions.length > 0 || cashFlows.length > 0) && fullyFunded
+  const platforms = knownPlatforms
+  for (const platformId of platforms) {
+    if (!untrackedPlatforms.has(platformId)) led.trackedPlatforms.add(platformId)
+  }
+  led.tracked = platforms.size > 0 && untrackedPlatforms.size === 0
 
   const bump = (platformId: number, delta: number) => {
     led.byPlatform.set(platformId, (led.byPlatform.get(platformId) ?? 0) + delta)
@@ -142,11 +155,11 @@ export function computeCashLedger(
 
   for (const tx of transactions) {
     const multiplier = tx.multiplier ?? 1
-    if (tx.type === 'BUY') {
+    if (tx.type === 'BUY' || tx.type === 'BUY_TO_OPEN' || tx.type === 'BUY_TO_CLOSE') {
       const cost = tx.quantity * tx.price * multiplier + tx.fee
       led.buyCost += cost
       bump(tx.platformId, -cost)
-    } else if (tx.type === 'SELL') {
+    } else if (tx.type === 'SELL' || tx.type === 'SELL_TO_CLOSE' || tx.type === 'SELL_TO_OPEN') {
       const proceeds = tx.quantity * tx.price * multiplier - tx.fee
       led.sellProceeds += proceeds
       bump(tx.platformId, proceeds)

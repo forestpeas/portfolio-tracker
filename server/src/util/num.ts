@@ -3,7 +3,10 @@ export const QTY_EPSILON = 1e-9
 
 /** 金额保留 2 位 */
 export function roundMoney(n: number): number {
-  return Math.round((n + Number.EPSILON) * 100) / 100
+  // 先对绝对值取整再恢复符号，使正负金额在恰逢半分时保持镜像对称。
+  // 例如 499.995 与 -499.995 必须分别得到 500.00 与 -500.00。
+  const absolute = Math.round((Math.abs(n) + Number.EPSILON) * 100) / 100
+  return absolute === 0 ? 0 : Math.sign(n) * absolute
 }
 
 /** 单价保留 4 位（碎股场景下均价小数位需要更多） */

@@ -89,7 +89,7 @@ function emptyLot(tx: LotInput): MutableLot {
 }
 
 /**
- * 加权平均成本法。买入把费用计入成本，卖出把费用从收益里扣掉。
+ * 加权平均成本法。股票沿用 BUY / SELL；期权用显式开平仓方向。
  *
  *   BUY      qty       += q
  *            costBasis += q * price * multiplier + fee
@@ -100,10 +100,13 @@ function emptyLot(tx: LotInput): MutableLot {
  *            realized  += q * price * multiplier - fee - avgCost * q * multiplier
  *            costBasis -= avgCost * q * multiplier
  *            qty       -= q
- *   EXPIRE / EXERCISE
- *            realized  -= 被终结数量对应的剩余成本
- *            costBasis -= 被终结数量对应的剩余成本
+ *   SELL_TO_OPEN
  *            qty       -= q
+ *            costBasis -= q * price * multiplier - fee
+ *   BUY_TO_CLOSE
+ *            realized  += 分摊的净开仓权利金 - q * price * multiplier - fee
+ *   EXPIRE / EXERCISE / ASSIGN
+ *            按持仓方向核销剩余开仓价值；多头形成亏损，空头形成收益
  *   DIVIDEND dividend  += q * price - fee           // 税后到手，q 为除权日持股数
  *   SPLIT    qty       *= ratio                      // 总成本不变，均价按比例反向变化
  *
@@ -111,8 +114,8 @@ function emptyLot(tx: LotInput): MutableLot {
  * 两种性质不同的收益，混在一起会让「卖了赚多少」这个数字失真。总回报在
  * 聚合层合成：浮动 + 已实现 + 分红。
  *
- * 卖出超量在 API 层用 findOversell 拦截；这里做兜底（按现有持仓封顶），
- * 保证任何输入都不会算出负持仓。
+ * 方向与数量约束在 API 层用 findOversell 拦截；这里仍按实际可平数量封顶，
+ * 避免绕过 API 的脏数据继续扩大持仓。
  */
 function applyTx(lot: MutableLot, tx: LotInput, ttmFrom: string): void {
   lot.transactionCount += 1
@@ -136,31 +139,54 @@ function applyTx(lot: MutableLot, tx: LotInput, ttmFrom: string): void {
     return
   }
 
-  if (tx.type === 'BUY' || tx.type === 'EQUITY_AWARD') {
+  if (tx.type === 'BUY' || tx.type === 'EQUITY_AWARD' || tx.type === 'BUY_TO_OPEN') {
     lot.quantity += tx.quantity
     lot.costBasis +=
-      tx.type === 'BUY'
+      tx.type === 'BUY' || tx.type === 'BUY_TO_OPEN'
         ? tx.quantity * tx.price * lot.multiplier + tx.fee
         : tx.quantity * tx.price + tx.fee
     lot.totalBought += tx.quantity
     return
   }
 
-  const closeQty = Math.min(tx.quantity, lot.quantity)
-  const costPerContract = lot.quantity > QTY_EPSILON ? lot.costBasis / lot.quantity : 0
-  const closedCost = costPerContract * closeQty
-
-  if (tx.type === 'EXPIRE' || tx.type === 'EXERCISE') {
-    lot.realizedPnl -= closedCost
-  } else {
-    lot.realizedPnl += closeQty * tx.price * lot.multiplier - tx.fee - closedCost
-    lot.totalSold += closeQty
+  if (tx.type === 'SELL_TO_OPEN') {
+    lot.quantity -= tx.quantity
+    lot.costBasis -= tx.quantity * tx.price * lot.multiplier - tx.fee
+    lot.totalSold += tx.quantity
+    return
   }
-  lot.costBasis -= closedCost
-  lot.quantity -= closeQty
 
-  if (lot.quantity < QTY_EPSILON) {
-    // 清仓后把浮点残留归零，避免出现 1e-16 股 / 0.0000001 元成本
+  const shortClose = tx.type === 'BUY_TO_CLOSE' || tx.type === 'ASSIGN' ||
+    (tx.type === 'EXPIRE' && lot.quantity < 0)
+  const available = shortClose ? Math.max(0, -lot.quantity) : Math.max(0, lot.quantity)
+  const closeQty = Math.min(tx.quantity, available)
+  const valuePerContract = Math.abs(lot.quantity) > QTY_EPSILON
+    ? lot.costBasis / Math.abs(lot.quantity)
+    : 0
+  const closedValue = valuePerContract * closeQty
+
+  if (shortClose) {
+    if (tx.type === 'BUY_TO_CLOSE') {
+      lot.realizedPnl += -closedValue - closeQty * tx.price * lot.multiplier - tx.fee
+      lot.totalBought += closeQty
+    } else {
+      lot.realizedPnl += -closedValue
+    }
+    lot.costBasis -= closedValue
+    lot.quantity += closeQty
+  } else {
+    if (tx.type === 'EXPIRE' || tx.type === 'EXERCISE') {
+      lot.realizedPnl -= closedValue
+    } else {
+      lot.realizedPnl += closeQty * tx.price * lot.multiplier - tx.fee - closedValue
+      lot.totalSold += closeQty
+    }
+    lot.costBasis -= closedValue
+    lot.quantity -= closeQty
+  }
+
+  if (Math.abs(lot.quantity) < QTY_EPSILON) {
+    // 清仓后把浮点残留归零，避免出现 1e-16 张 / 0.0000001 元成本
     lot.quantity = 0
     lot.costBasis = 0
   }
@@ -179,9 +205,13 @@ function finalize(lot: MutableLot): Lot {
     strike: lot.strike,
     optionRight: lot.optionRight,
     quantity,
+    optionPosition:
+      lot.assetClass !== 'OPTION' || quantity === 0 ? null : quantity > 0 ? 'LONG' : 'SHORT',
     avgCost:
       quantity === 0 ? 0 : roundPrice(lot.costBasis / (lot.quantity * lot.multiplier)),
     costBasis,
+    openingPremium:
+      lot.assetClass === 'OPTION' && quantity < 0 ? roundMoney(-lot.costBasis) : 0,
     realizedPnl: roundMoney(lot.realizedPnl),
     dividendIncome: roundMoney(lot.dividendIncome),
     dividendIncomeTtm: roundMoney(lot.dividendIncomeTtm),
@@ -239,10 +269,11 @@ export interface OversellIssue {
   /** 该笔减仓发生时实际可用的股数或张数 */
   available: number
   requested: number
+  reason?: 'INSUFFICIENT_LONG' | 'INSUFFICIENT_SHORT' | 'OPEN_AGAINST_POSITION'
 }
 
 /**
- * 按时间顺序重放全部流水，找出第一笔会把持仓打成负数的减仓事件。
+ * 按时间顺序重放全部流水，找出第一笔数量不足、方向错误或开仓穿越零点的事件。
  *
  * 不是只看「当前总持仓够不够」——补录一笔历史卖出同样可能让后面的流水失效，
  * 所以必须整段重放。返回 null 表示整条流水序列自洽。
@@ -264,31 +295,61 @@ export function findOversell(transactions: readonly LotInput[]): OversellIssue |
       held.set(key, current + tx.quantity)
       continue
     }
-    if (tx.type !== 'SELL' && tx.type !== 'EXPIRE' && tx.type !== 'EXERCISE') continue
-    if (tx.quantity - current > QTY_EPSILON) {
+
+    let available: number | null = null
+    let reason: OversellIssue['reason']
+    let next = current
+    if (tx.type === 'BUY_TO_OPEN') {
+      available = current < -QTY_EPSILON ? 0 : null
+      reason = available === 0 ? 'OPEN_AGAINST_POSITION' : undefined
+      next = current + tx.quantity
+    } else if (tx.type === 'SELL_TO_OPEN') {
+      available = current > QTY_EPSILON ? 0 : null
+      reason = available === 0 ? 'OPEN_AGAINST_POSITION' : undefined
+      next = current - tx.quantity
+    } else if (tx.type === 'SELL' || tx.type === 'SELL_TO_CLOSE' || tx.type === 'EXERCISE') {
+      available = Math.max(0, current)
+      reason = 'INSUFFICIENT_LONG'
+      next = current - tx.quantity
+    } else if (tx.type === 'BUY_TO_CLOSE' || tx.type === 'ASSIGN') {
+      available = Math.max(0, -current)
+      reason = 'INSUFFICIENT_SHORT'
+      next = current + tx.quantity
+    } else if (tx.type === 'EXPIRE') {
+      available = Math.abs(current)
+      reason = current < 0 ? 'INSUFFICIENT_SHORT' : 'INSUFFICIENT_LONG'
+      next = current > 0 ? current - tx.quantity : current + tx.quantity
+    } else {
+      continue
+    }
+
+    if (available !== null && tx.quantity - available > QTY_EPSILON) {
       return {
         transactionId: tx.id,
         symbol: tx.symbol,
         platformId: tx.platformId,
         tradeDate: tx.tradeDate,
-        available: roundQty(current),
+        available: roundQty(available),
         requested: roundQty(tx.quantity),
+        reason,
       }
     }
-    held.set(key, current - tx.quantity)
+    held.set(key, next)
   }
   return null
 }
 
 /**
- * 某标的在某平台、某日期收盘后的可卖股数（用于表单提示）。
- * 分红也用这个数做「除权日持股数」的默认值。
+ * 某标的在某平台、某日期收盘后的可减仓数量（用于表单提示）。
+ * 不传方向时保持原有语义，返回多头可卖数量；分红也用这个数做
+ * 「除权日持股数」的默认值。传入空头平仓或终结方向时返回空头绝对数量。
  */
 export function availableQuantity(
   transactions: readonly LotInput[],
   symbol: string,
   platformId: number,
   onDate?: string,
+  type?: TransactionType,
 ): number {
   let qty = 0
   for (const tx of [...transactions].sort(compareTx)) {
@@ -296,10 +357,15 @@ export function availableQuantity(
     if (tx.type === 'DIVIDEND') continue
     if (onDate && tx.tradeDate > onDate) break
     if (tx.type === 'SPLIT') qty *= tx.quantity
-    else if (tx.type === 'BUY' || tx.type === 'EQUITY_AWARD') qty += tx.quantity
-    else if (tx.type === 'SELL' || tx.type === 'EXPIRE' || tx.type === 'EXERCISE') {
-      qty -= tx.quantity
-    }
+    else if (tx.type === 'BUY' || tx.type === 'EQUITY_AWARD' || tx.type === 'BUY_TO_OPEN' || tx.type === 'BUY_TO_CLOSE') qty += tx.quantity
+    else if (tx.type === 'SELL' || tx.type === 'SELL_TO_CLOSE' || tx.type === 'SELL_TO_OPEN') qty -= tx.quantity
+    else if (tx.type === 'ASSIGN') qty += tx.quantity
+    else if (tx.type === 'EXPIRE') qty += qty < 0 ? tx.quantity : -tx.quantity
+    else if (tx.type === 'EXERCISE') qty -= tx.quantity
   }
+  if (type === 'BUY_TO_CLOSE' || type === 'ASSIGN') {
+    return roundQty(Math.max(0, -qty))
+  }
+  if (type === 'EXPIRE') return roundQty(Math.abs(qty))
   return roundQty(Math.max(0, qty))
 }

@@ -69,8 +69,12 @@ export interface Reconciliation {
 function computedCash(txs: readonly ParsedTx[], cash: readonly ParsedCash[]): number {
   let sum = 0
   for (const t of txs) {
-    if (t.type === 'BUY') sum -= t.quantity * t.price + t.fee
-    else if (t.type === 'SELL') sum += t.quantity * t.price - t.fee
+    const multiplier = isOccSymbol(t.symbol) ? 100 : 1
+    if (t.type === 'BUY' || t.type === 'BUY_TO_OPEN' || t.type === 'BUY_TO_CLOSE') {
+      sum -= t.quantity * t.price * multiplier + t.fee
+    } else if (t.type === 'SELL' || t.type === 'SELL_TO_CLOSE' || t.type === 'SELL_TO_OPEN') {
+      sum += t.quantity * t.price * multiplier - t.fee
+    }
     else if (t.type === 'DIVIDEND') sum += t.quantity * t.price - t.fee
     // EQUITY_AWARD 是实物形式的收入，SPLIT 只换股；两者现金影响均为 0。
   }

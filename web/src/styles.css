@@ -1644,6 +1644,41 @@ select {
   border: 1px solid var(--tint-down-border);
 }
 
+/* 期权的四个开平仓方向。
+ *
+ * 配色分两个轴，比四种互不相干的颜色更好记，也不新增颜色预算：
+ * 色系跟着现金方向走（沿用股票买卖那两档：买入档 = 付钱，卖出档 = 收钱），
+ * 实心 / 描边跟着开仓平仓走（实心 = 建立了一个仓位，描边 = 仓位正在消失）。
+ * 「卖出开仓」和「卖出平仓」只差一个字，恰恰是最需要一眼分清的一对，
+ * 光靠标签文字在一列里扫过去根本分不出来。
+ *
+ * 借用 --up / --down 这两档在这里是成立的：期权开平仓确实有现金方向，
+ * 而这个界面里「红 = 付出、绿 = 收到」和涨跌是同一套直觉（红涨绿跌下，
+ * 买入用红）。「绿涨红跌」开关上线时它们跟着翻转也仍然自洽。 */
+.tag--buy-open {
+  background: var(--tint-up);
+  color: var(--up-text);
+  border: 1px solid var(--tint-up-border);
+}
+
+.tag--buy-close {
+  background: transparent;
+  color: var(--up-text);
+  border: 1px solid var(--tint-up-border);
+}
+
+.tag--sell-open {
+  background: var(--tint-down);
+  color: var(--down-text);
+  border: 1px solid var(--tint-down-border);
+}
+
+.tag--sell-close {
+  background: transparent;
+  color: var(--down-text);
+  border: 1px solid var(--tint-down-border);
+}
+
 /* 分红：既不是买也不是卖，用强调色区分，避免被当成方向性交易 */
 .tag--dividend {
   background: var(--tint-accent);
@@ -1672,16 +1707,39 @@ select {
   border: 1px solid var(--border-strong);
 }
 
-/* 期权到期作废 / 行权：合约归零，剩余权利金转成已实现亏损。
- * 亏损是结果不是方向——涂成卖出那档红会让人以为收到了钱，而且「绿涨红跌」
+/* 期权到期作废 / 行权 / 被指派：合约归零，未了结的权利金一次性转成已实现盈亏。
+ * 盈亏是结果不是方向——涂成买卖那两档会让人以为账上进出了钱，而且「绿涨红跌」
  * 开关上线后还会跟着翻转。所以同拆合股走中性描边档。
- * 两者共用一套配色但保留两个类名：它们是不同的事实（行权后账户里会多出正股，
- * 到期不会），将来若要给行权单独加个记号，不用先把类名拆开。 */
+ * 三者共用一套配色但保留三个类名：它们是不同的事实（行权后账户里会多出正股，
+ * 被指派后会少掉或多出正股，到期什么都不会发生），将来若要给其中一个单独
+ * 加个记号，不用先把类名拆开。 */
 .tag--expire,
-.tag--exercise {
+.tag--exercise,
+.tag--assign {
   background: transparent;
   color: var(--text-dim);
   border: 1px solid var(--border-strong);
+}
+
+/* 空头已被同平台正股或现金覆盖：被行权时按事先安排交股或付钱，不会有意外。
+ * 这是「已经安排妥了」而不是「有事发生」，走中性描边档，不占颜色预算。 */
+.tag--covered {
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--border-strong);
+}
+
+/* 覆盖不足的空头：正股或现金兜不住，被指派时要靠保证金补足。
+ * 未覆盖 Call 的潜在亏损没有上限；Put 的最大损失有限，但仍有明确的资金缺口。
+ * 这是一项需要及时处理的风险，够格占一档实心色。
+ * 用橙（--warn）而不是红：它和「已过期未了结」是同一类信号——一件要你去处理的事，
+ * 不是一笔亏损。红被涨跌和删除占死，挤进去会被读成已经亏了钱。
+ * 与 .tag--expired 同为实心橙：两者都是「现在就该动手」，同一档强度是对的，
+ * 而且不会同时出现在同一行——已过期的空头显示的是过期那条。 */
+.tag--naked {
+  background: var(--warn);
+  color: var(--warn-fg);
+  border: 1px solid var(--warn);
 }
 
 /* 临近到期：到期日 ≤ 7 天且还没平仓。
@@ -1753,8 +1811,8 @@ select {
 }
 
 /* 换了含义的单元格：股权激励的金额是归属价值不是现金支出，拆合股的数量是换股比例
- * 不是股数。标签必须常驻可见，不能只藏在 hover title 里（触屏、键盘和读屏场景
- * 都无法可靠获得 title）。 */
+ * 不是股数，期权空头的市值是回补负债不是资产。标签必须常驻可见，不能只藏在
+ * hover title 里（触屏、键盘和读屏场景都无法可靠获得 title）。 */
 .tx-cell {
   display: inline-flex;
   flex-direction: column;
@@ -1768,6 +1826,12 @@ select {
   font-family: var(--font-sans);
   font-size: var(--t-micro);
   line-height: 1.2;
+}
+
+/* 补充行（空头的已收权利金总额）走 .cell-sub 的字号，但间距交给上面的 gap——
+ * 它自带的 margin-top 会和 gap 叠成双倍行距。 */
+.tx-cell .cell-sub {
+  margin-top: 0;
 }
 
 /* 数字列右对齐，首列（日期）左对齐——跟着同一条 td:first-child 规则走，

@@ -40,14 +40,30 @@ const TX_TYPES = [
   'SPLIT',
   'EXPIRE',
   'EXERCISE',
+  'BUY_TO_OPEN',
+  'SELL_TO_CLOSE',
+  'SELL_TO_OPEN',
+  'BUY_TO_CLOSE',
+  'ASSIGN',
+] as const
+
+const AVAILABILITY_TYPES = [
+  'SELL',
+  'SELL_TO_CLOSE',
+  'BUY_TO_CLOSE',
+  'EXPIRE',
+  'EXERCISE',
+  'ASSIGN',
 ] as const
 
 function parseBody(body: unknown): TxInput {
   const b = (body ?? {}) as Record<string, unknown>
   const type = requireEnum<TransactionType>(b.type, '交易方向', TX_TYPES)
+  const symbol = normalizeInstrumentSymbol(b.symbol)
   return validateTransactionInput({
     platformId: requireId(b.platformId, '平台'),
-    symbol: normalizeInstrumentSymbol(b.symbol),
+    symbol,
+    multiplier: optionContract(symbol) ? 100 : 1,
     type,
     tradeDate: requireDate(b.tradeDate, fieldNames(type).date),
     quantity: requireNumber(b.quantity, fieldNames(type).quantity, { exclusiveMin: 0 }),
@@ -66,12 +82,12 @@ function fieldNames(type: TransactionType) {
   const dividend = type === 'DIVIDEND'
   const award = type === 'EQUITY_AWARD'
   const split = type === 'SPLIT'
-  const terminal = type === 'EXPIRE' || type === 'EXERCISE'
+  const terminal = type === 'EXPIRE' || type === 'EXERCISE' || type === 'ASSIGN'
   return {
     date: dividend ? '除权日' : award ? '归属日' : split ? '生效日' : terminal ? '事件日期' : '交易日期',
     quantity: dividend ? '除权日持股数' : award ? '到账股数' : split ? '拆股/合股比例' : terminal ? '终结张数' : '数量',
-    price: dividend ? '每股股息' : award ? '归属日每股公允价值' : split ? '价格（拆股/合股必须为 0）' : terminal ? '价格（到期/行权必须为 0）' : '价格',
-    fee: dividend ? '预扣税' : award ? '费用（股权激励必须为 0）' : split ? '费用（拆股/合股必须为 0）' : terminal ? '费用（到期/行权必须为 0）' : '费用',
+    price: dividend ? '每股股息' : award ? '归属日每股公允价值' : split ? '价格（拆股/合股必须为 0）' : terminal ? '价格（期权终结事件必须为 0）' : '价格',
+    fee: dividend ? '预扣税' : award ? '费用（股权激励必须为 0）' : split ? '费用（拆股/合股必须为 0）' : terminal ? '费用（期权终结事件必须为 0）' : '费用',
   }
 }
 
@@ -81,9 +97,17 @@ function optionContract(symbol: string) {
 
 function assertTypeMatchesInstrument(input: Pick<TxInput, 'symbol' | 'type' | 'quantity'>): void {
   const option = optionContract(input.symbol)
-  const terminal = input.type === 'EXPIRE' || input.type === 'EXERCISE'
+  const terminal = input.type === 'EXPIRE' || input.type === 'EXERCISE' || input.type === 'ASSIGN'
+  const optionTrade = input.type === 'BUY_TO_OPEN' || input.type === 'SELL_TO_CLOSE' ||
+    input.type === 'SELL_TO_OPEN' || input.type === 'BUY_TO_CLOSE'
   if (terminal && !option) {
-    throw unprocessable('到期或行权事件只能用于标准 OCC 期权合约')
+    throw unprocessable('期权终结事件只能用于标准 OCC 期权合约')
+  }
+  if (optionTrade && !option) {
+    throw unprocessable('期权开仓或平仓方向只能用于标准 OCC 期权合约')
+  }
+  if (option && (input.type === 'BUY' || input.type === 'SELL')) {
+    throw unprocessable('期权交易必须明确选择买入开仓、卖出平仓、卖出开仓或买入平仓')
   }
   if (option && (input.type === 'DIVIDEND' || input.type === 'EQUITY_AWARD' || input.type === 'SPLIT')) {
     throw unprocessable('期权合约不支持分红、股权激励或拆股事件')
@@ -94,10 +118,10 @@ function assertTypeMatchesInstrument(input: Pick<TxInput, 'symbol' | 'type' | 'q
 }
 
 /**
- * 把「改动后的完整流水集」整段重放，确认没有任何一笔卖出会把持仓打成负数。
+ * 把「改动后的完整流水集」整段重放，确认股票不会超卖、期权方向不会越过零点。
  *
  * 之所以要整段重放而不是只查当前持仓：补录或改动一笔历史交易，
- * 可能让它之后的某笔卖出变得不成立。
+ * 可能让它之后的某笔平仓或终结事件变得不成立。
  */
 function assertNoOversell(candidate: LotInput, excludeId?: number): void {
   const others = allLotInputs().filter((t) => t.id !== excludeId)
@@ -107,10 +131,23 @@ function assertNoOversell(candidate: LotInput, excludeId?: number): void {
   const platform = requirePlatform(issue.platformId)
   const isThisOne = issue.transactionId === candidate.id
   const unit = optionContract(issue.symbol) ? '张' : '股'
-  const action = candidate.type === 'EXPIRE' ? '到期数量' : candidate.type === 'EXERCISE' ? '行权数量' : '卖出数量'
+  const positionLabel = issue.reason === 'INSUFFICIENT_SHORT' ? '空头持仓' : '持仓'
+  const action = candidate.type === 'EXPIRE'
+    ? '到期数量'
+    : candidate.type === 'EXERCISE'
+      ? '行权数量'
+      : candidate.type === 'ASSIGN'
+        ? '指派数量'
+        : candidate.type === 'BUY_TO_CLOSE'
+          ? '买入平仓数量'
+          : candidate.type === 'SELL_TO_CLOSE'
+            ? '卖出平仓数量'
+            : '交易数量'
   throw unprocessable(
     isThisOne
-      ? `${action}超过持仓：${issue.tradeDate} 在「${platform.name}」上 ${issue.symbol} 只有 ${issue.available} ${unit}，无法处理 ${issue.requested} ${unit}`
+      ? issue.reason === 'OPEN_AGAINST_POSITION'
+        ? `${issue.tradeDate} 在「${platform.name}」上 ${issue.symbol} 尚有反向持仓，必须先平仓归零后再开仓`
+        : `${action}超过${positionLabel}：${issue.tradeDate} 在「${platform.name}」上 ${issue.symbol} 只有 ${issue.available} ${unit}，无法处理 ${issue.requested} ${unit}`
       : `此改动会让 ${issue.tradeDate} 在「${platform.name}」上的一笔 ${issue.symbol} 减仓记录失效（届时只剩 ${issue.available} ${unit}，却要处理 ${issue.requested} ${unit}）`,
     issue,
   )
@@ -143,11 +180,14 @@ transactionsRouter.get('/', (req, res) => {
   res.json(result)
 })
 
-/** 表单实时提示：某平台某标的在指定日期时的可卖股数 */
+/** 表单实时提示：某平台某标的在指定日期时按减仓方向可处理的数量 */
 transactionsRouter.get('/available', (req, res) => {
   const symbol = normalizeInstrumentSymbol(req.query.symbol)
   const platformId = requireId(req.query.platformId, '平台')
   const onDate = optionalDate(req.query.tradeDate, '交易日期')
+  const type = req.query.type
+    ? requireEnum<TransactionType>(req.query.type, '减仓方向', AVAILABILITY_TYPES)
+    : undefined
   const excludeId = req.query.excludeId
     ? requireId(req.query.excludeId, '排除的交易 ID')
     : undefined
@@ -157,7 +197,7 @@ transactionsRouter.get('/available', (req, res) => {
   res.json({
     symbol,
     platformId,
-    available: availableQuantity(transactions, symbol, platformId, onDate),
+    available: availableQuantity(transactions, symbol, platformId, onDate, type),
   })
 })
 
@@ -247,6 +287,9 @@ transactionsRouter.patch('/:id', (req, res) => {
   const merged: TxInput = validateTransactionInput({
     platformId: b.platformId === undefined ? existing.platformId : requireId(b.platformId, '平台'),
     symbol: b.symbol === undefined ? existing.symbol : normalizeInstrumentSymbol(b.symbol),
+    multiplier: optionContract(
+      b.symbol === undefined ? existing.symbol : normalizeInstrumentSymbol(b.symbol),
+    ) ? 100 : 1,
     type,
     tradeDate: b.tradeDate === undefined ? existing.tradeDate : requireDate(b.tradeDate, label.date),
     quantity: b.quantity === undefined ? existing.quantity : requireNumber(b.quantity, label.quantity, { exclusiveMin: 0 }),

@@ -4,7 +4,7 @@ import { Modal } from '../components/Modal'
 import { SymbolInput } from '../components/SymbolInput'
 import { ErrorAlert } from '../components/ErrorAlert'
 import { errorMessage } from '../hooks/useAsyncData'
-import type { OptionRight, Platform, Transaction } from '../types'
+import type { OptionRight, Platform, Transaction, TransactionType } from '../types'
 import { formatMoney, formatQty, todayLocal } from '../utils/format'
 import {
   OPTION_MULTIPLIER,
@@ -14,8 +14,21 @@ import {
   formatExpiryCountdown,
 } from '../utils/occ'
 
-/** 本表单支持的四种事件。卖出开仓（持仓变负）不在本期范围内 */
-type OptionEvent = 'BUY' | 'SELL' | 'EXPIRE' | 'EXERCISE'
+/**
+ * 本表单支持的七种事件。
+ *
+ * 开平仓一律用完整方向，不用「买入 / 卖出」：同一个「买入」既可能是建立多头，
+ * 也可能是回补此前卖出的空头，两者的成本、现金和盈亏算法完全相反，光看两个字
+ * 分不出来。后端也只接受这四个显式方向。
+ */
+type OptionEvent =
+  | 'BUY_TO_OPEN'
+  | 'SELL_TO_CLOSE'
+  | 'SELL_TO_OPEN'
+  | 'BUY_TO_CLOSE'
+  | 'EXPIRE'
+  | 'EXERCISE'
+  | 'ASSIGN'
 
 interface Props {
   platforms: Platform[]
@@ -39,23 +52,126 @@ interface FormState {
   note: string
 }
 
-const EVENTS: { value: OptionEvent; label: string; hint: string }[] = [
-  { value: 'BUY', label: '买入开仓', hint: '支出权利金，建立多头持仓' },
-  { value: 'SELL', label: '卖出平仓', hint: '收回权利金，减少持仓' },
+interface EventMeta {
+  label: string
+  hint: string
+  /**
+   * 现金方向：true 为付出权利金，false 为收到权利金，null 为终结事件（不动现金）。
+   * 终结事件同时决定了价格与费用两格是否渲染——它们恒为 0，后端也拒收非 0 值。
+   */
+  paying: boolean | null
+  /** 金额小结的说法。终结事件没有金额，为空 */
+  amountLabel: string
+  /** 价格字段的名字。终结事件没有价格，为空 */
+  priceLabel: string
+  /** 张数字段的名字 */
+  qtyLabel: string
+  /**
+   * 查可用张数时问的是哪一边：平多头问多头张数，回补和被指派问空头张数，
+   * 到期两个方向都能终结所以问绝对张数。开仓没有可参照的数，为 null。
+   */
+  available: { type: TransactionType; label: string } | null
+}
+
+const EVENTS: { value: OptionEvent; meta: EventMeta }[] = [
+  {
+    value: 'BUY_TO_OPEN',
+    meta: {
+      label: '买入开仓',
+      hint: '支出权利金，建立多头持仓',
+      paying: true,
+      amountLabel: '本次支出',
+      priceLabel: '权利金（每股）',
+      qtyLabel: '张数',
+      available: null,
+    },
+  },
+  {
+    value: 'SELL_TO_CLOSE',
+    meta: {
+      label: '卖出平仓',
+      hint: '卖掉手里的多头合约，收回权利金',
+      paying: false,
+      amountLabel: '本次到手',
+      priceLabel: '权利金（每股）',
+      qtyLabel: '张数',
+      available: { type: 'SELL_TO_CLOSE', label: '当前多头' },
+    },
+  },
+  {
+    value: 'SELL_TO_OPEN',
+    meta: {
+      label: '卖出开仓',
+      hint: '收取权利金，建立空头持仓，将来要买回或被指派',
+      paying: false,
+      amountLabel: '收到权利金',
+      priceLabel: '权利金（每股）',
+      qtyLabel: '张数',
+      available: null,
+    },
+  },
+  {
+    value: 'BUY_TO_CLOSE',
+    meta: {
+      label: '买入平仓',
+      hint: '付出权利金买回卖出的合约，了结空头',
+      paying: true,
+      amountLabel: '支付回补权利金',
+      priceLabel: '回补权利金（每股）',
+      qtyLabel: '张数',
+      available: { type: 'BUY_TO_CLOSE', label: '当前空头' },
+    },
+  },
   {
     value: 'EXPIRE',
-    label: '到期作废',
-    hint: '合约归零，剩余权利金全部计入已实现亏损，不产生现金',
+    meta: {
+      label: '到期作废',
+      hint: '合约归零，不产生现金；多头亏掉剩余权利金，空头把已收权利金全部转成收益',
+      paying: null,
+      amountLabel: '',
+      priceLabel: '',
+      qtyLabel: '终结张数',
+      available: { type: 'EXPIRE', label: '当前未了结' },
+    },
   },
   {
     value: 'EXERCISE',
-    label: '行权',
-    hint: '合约归零，权利金计入已实现亏损；换到的正股请另录一笔普通买入 / 卖出',
+    meta: {
+      label: '行权',
+      hint: '主动行使多头的权利；合约归零，换到的正股请另录一笔普通买入 / 卖出',
+      paying: null,
+      amountLabel: '',
+      priceLabel: '',
+      qtyLabel: '终结张数',
+      available: { type: 'EXERCISE', label: '当前多头' },
+    },
+  },
+  {
+    value: 'ASSIGN',
+    meta: {
+      label: '被指派',
+      hint: '空头被对手方行权；合约归零，成交的正股请另录一笔普通买入 / 卖出',
+      paying: null,
+      amountLabel: '',
+      priceLabel: '',
+      qtyLabel: '被指派张数',
+      available: { type: 'ASSIGN', label: '当前空头' },
+    },
   },
 ]
 
-function isTerminal(event: OptionEvent): boolean {
-  return event === 'EXPIRE' || event === 'EXERCISE'
+const META = new Map(EVENTS.map((e) => [e.value, e.meta]))
+
+/**
+ * 流水类型 → 表单事件。
+ *
+ * `BUY` / `SELL` 是股票动作，期权行不会是它们——数据库约束和迁移都保证了。
+ * 但 `Transaction.type` 的类型里有这两个值，这里给它们一个落点：把它们当成
+ * 语义相同的开平仓，好过强转出一个下拉里不存在的事件、让编辑框打开一片空白。
+ */
+function toOptionEvent(type: TransactionType): OptionEvent {
+  if (META.has(type as OptionEvent)) return type as OptionEvent
+  return type === 'SELL' ? 'SELL_TO_CLOSE' : 'BUY_TO_OPEN'
 }
 
 function initialState(editing: Transaction | null, platforms: Platform[]): FormState {
@@ -63,7 +179,7 @@ function initialState(editing: Transaction | null, platforms: Platform[]): FormS
   if (editing && contract) {
     return {
       platformId: String(editing.platformId),
-      event: editing.type as OptionEvent,
+      event: toOptionEvent(editing.type),
       underlying: contract.underlyingSymbol,
       expiry: contract.expiry,
       strike: String(contract.strike),
@@ -77,7 +193,7 @@ function initialState(editing: Transaction | null, platforms: Platform[]): FormS
   }
   return {
     platformId: platforms[0] ? String(platforms[0].id) : '',
-    event: 'BUY',
+    event: 'BUY_TO_OPEN',
     underlying: '',
     expiry: '',
     strike: '',
@@ -95,7 +211,7 @@ function initialState(editing: Transaction | null, platforms: Platform[]): FormS
  *
  * 独立于 TransactionForm，理由和 SplitForm 一样：字段对不上。这里的「标的」不是
  * 一个代码，而是正股 + 到期日 + 行权价 + 认购/认沽四个维度；数量的单位是张不是股；
- * 到期和行权两种事件连价格和费用都没有。塞进那张表单只会让「类型」下拉变成一个
+ * 终结事件连价格和费用都没有。塞进那张表单只会让「类型」下拉变成一个
  * 会重排半张表的模式开关。
  *
  * 用户永远不需要看见 OCC 机器码（`AAPL  260116C00150000`）：它由这四个字段拼出来，
@@ -112,18 +228,19 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }))
 
+  const meta = META.get(form.event)!
+  const terminal = meta.paying === null
+
   /**
-   * 切到到期 / 行权时清掉价格和费用。
+   * 切到终结事件时清掉价格和费用。
    *
-   * 这两种事件不产生现金，后端拒收非 0 值。字段会从表单里消失，留在 state 里的
-   * 旧值再没有机会被看到或改掉，却仍然会被提交——那就是一个必然的 422。
+   * 到期、行权和被指派都不产生现金，后端拒收非 0 值。字段会从表单里消失，
+   * 留在 state 里的旧值再没有机会被看到或改掉，却仍然会被提交——那就是一个必然的 422。
    */
   const setEvent = (event: OptionEvent) =>
-    setForm((f) => (isTerminal(event) ? { ...f, event, price: '', fee: '' } : { ...f, event }))
-
-  const terminal = isTerminal(form.event)
-  const reducing = form.event !== 'BUY'
-  const eventMeta = EVENTS.find((e) => e.value === form.event)!
+    setForm((f) =>
+      META.get(event)!.paying === null ? { ...f, event, price: '', fee: '' } : { ...f, event },
+    )
 
   const strike = Number(form.strike)
   const built = useMemo(
@@ -155,11 +272,18 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
   // 一张标准美股期权对应 100 股正股：漏掉这个乘数，$5 的权利金会被记成 $5 的成本，
   // 实际是 $500。整张表单里这是最容易错 100 倍的地方，所以金额小结常驻显示。
   const gross = amountValid ? qty * price * OPTION_MULTIPLIER : 0
-  const net = form.event === 'BUY' ? gross + fee : gross - fee
+  const net = meta.paying ? gross + fee : gross - fee
+  // 收到的权利金还不够付佣金，这笔卖出开仓就是净支出——多半是费用填成了权利金总额。
+  // 后端同样拒收，这里先说清楚。
+  const feeOverPremium = form.event === 'SELL_TO_OPEN' && amountValid && fee > gross
 
-  // 减仓类事件要知道当日可用张数；买入开仓没有可参照的数
+  /**
+   * 减仓类事件要知道当日可用张数，而且必须问对方向：空头持仓在后端是负数，
+   * 不指明方向的话回补一张合法的空头会被答成「可用 0 张」。开仓没有可参照的数。
+   */
+  const availabilityType = meta.available?.type
   useEffect(() => {
-    if (!reducing || !built.symbol || !form.platformId) {
+    if (!availabilityType || !built.symbol || !form.platformId) {
       setAvailable(null)
       return
     }
@@ -167,7 +291,13 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
     let alive = true
     const timer = setTimeout(() => {
       api
-        .availableQuantity(symbol, Number(form.platformId), form.tradeDate, editing?.id)
+        .availableQuantity(
+          symbol,
+          Number(form.platformId),
+          form.tradeDate,
+          editing?.id,
+          availabilityType,
+        )
         .then((r) => {
           if (!alive) return
           setAvailable(r.available)
@@ -178,17 +308,18 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
       alive = false
       clearTimeout(timer)
     }
-  }, [reducing, built.symbol, form.platformId, form.tradeDate, editing])
+  }, [availabilityType, built.symbol, form.platformId, form.tradeDate, editing])
 
-  const overQty = reducing && available !== null && qty > available
+  const overQty = meta.available !== null && available !== null && qty > available
 
   const submit = async () => {
     setError(null)
     if (!form.platformId) return setError('请选择平台')
     if (built.symbol === null) return setError(built.error)
-    if (!(qty > 0)) return setError(terminal ? '终结张数必须大于 0' : '张数必须大于 0')
+    if (!(qty > 0)) return setError(`${meta.qtyLabel}必须大于 0`)
     if (!Number.isInteger(qty)) return setError('标准美股期权必须按整张录入')
     if (!terminal && (!Number.isFinite(price) || price < 0)) return setError('权利金不能为负')
+    if (feeOverPremium) return setError('卖出开仓费用不能超过收到的权利金总额')
 
     const payload: TransactionInput = {
       platformId: Number(form.platformId),
@@ -196,7 +327,7 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
       type: form.event,
       tradeDate: form.tradeDate,
       quantity: qty,
-      // 到期 / 行权不产生现金，price 与 fee 在上面已归 0，这里显式发送
+      // 终结事件不产生现金，price 与 fee 在上面已归 0，这里显式发送
       price,
       fee,
       note: form.note.trim() || null,
@@ -236,6 +367,8 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
           <label className="field__label" htmlFor={fid('event')}>
             事件
           </label>
+          {/* 四个方向写全名而不是「买入 / 卖出」：买入既可能开多头也可能回补空头，
+            * 两者的现金方向、成本与盈亏算法完全相反，两个字承载不了这个区别。 */}
           <select
             id={fid('event')}
             value={form.event}
@@ -243,11 +376,11 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
           >
             {EVENTS.map((e) => (
               <option key={e.value} value={e.value}>
-                {e.label}
+                {e.meta.label}
               </option>
             ))}
           </select>
-          <span className="field__hint">{eventMeta.hint}</span>
+          <span className="field__hint">{meta.hint}</span>
         </div>
 
         <div className="field">
@@ -291,7 +424,7 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
 
           <div className="field">
             <label className="field__label" htmlFor={fid('right')}>
-              方向
+              认购 / 认沽
             </label>
             <select
               id={fid('right')}
@@ -375,13 +508,15 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
               ? '一般就是到期日当天'
               : form.event === 'EXERCISE'
                 ? '实际行权的那天'
-                : ''}
+                : form.event === 'ASSIGN'
+                  ? '收到券商指派通知的那天'
+                  : ''}
           </span>
         </div>
 
         <div className="field">
           <label className="field__label" htmlFor={fid('qty')}>
-            {terminal ? '终结张数' : '张数'}
+            {meta.qtyLabel}
           </label>
           <div className="input-with-action">
             <input
@@ -394,7 +529,7 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
               placeholder="1 张 = 100 股正股"
               onChange={(e) => set('quantity', e.target.value)}
             />
-            {/* 到期和行权绝大多数时候是整仓处理，一键填满省得手抄 */}
+            {/* 终结事件绝大多数时候是整仓处理，一键填满省得手抄 */}
             {terminal && available !== null && available > 0 && qty !== available && (
               <button
                 type="button"
@@ -405,21 +540,25 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
               </button>
             )}
           </div>
+          {/* 可用张数要说清是哪一边：空头持仓在后端是负数，只报一个「可用 N 张」，
+            * 选错方向时看到的 0 会被当成「这张合约不存在」，而不是「方向反了」。 */}
           <span
             className={`field__hint${overQty ? ' field__hint--warn' : ''}`}
             role={overQty ? 'alert' : undefined}
           >
-            {available === null ? '' : `当前可用 ${formatQty(available)} 张`}
+            {available === null || meta.available === null
+              ? ''
+              : `${meta.available.label} ${formatQty(available)} 张`}
           </span>
         </div>
 
-        {/* 到期和行权整格不渲染价格与费用：这两种事件不产生现金流，后端也拒收非 0 值。
-          * 摆一对禁用的空输入框只会让人以为「这里本该能填点什么」。 */}
+        {/* 终结事件整格不渲染价格与费用：到期、行权和被指派都不产生现金流，
+          * 后端也拒收非 0 值。摆一对禁用的空输入框只会让人以为「这里本该能填点什么」。 */}
         {!terminal && (
           <>
             <div className="field">
               <label className="field__label" htmlFor={fid('price')}>
-                权利金（每股）
+                {meta.priceLabel}
               </label>
               <input
                 id={fid('price')}
@@ -459,10 +598,17 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
                 placeholder="0"
                 onChange={(e) => set('fee', e.target.value)}
               />
-              <span className="field__hint field__hint--amount">
-                {amountValid ? (
+              <span
+                className={`field__hint field__hint--amount${
+                  feeOverPremium ? ' field__hint--warn' : ''
+                }`}
+                role={feeOverPremium ? 'alert' : undefined}
+              >
+                {feeOverPremium ? (
+                  '费用不能超过收到的权利金总额'
+                ) : amountValid ? (
                   <>
-                    {form.event === 'BUY' ? '本次支出 ' : '本次到手 '}
+                    {meta.amountLabel}{' '}
                     <strong>{formatMoney(net)}</strong>
                   </>
                 ) : (
@@ -480,24 +626,42 @@ export function OptionForm({ platforms, editing, onClose, onSaved }: Props) {
           <input
             id={fid('note')}
             value={form.note}
-            placeholder={form.event === 'EXERCISE' ? '如 行权买入 100 股 AAPL' : ''}
+            placeholder={
+              form.event === 'EXERCISE'
+                ? '如 行权买入 100 股 AAPL'
+                : form.event === 'ASSIGN'
+                  ? '如 被指派卖出 100 股 AAPL'
+                  : ''
+            }
             onChange={(e) => set('note', e.target.value)}
           />
           <span className="field__hint" />
         </div>
       </div>
 
-      {/* 这两条都是「保存之后会发现，但那时已经晚了」的事，必须说在前面 */}
-      {form.event === 'BUY' && (
+      {/* 这几条都是「保存之后会发现，但那时已经晚了」的事，必须说在前面 */}
+      {(form.event === 'BUY_TO_OPEN' || form.event === 'SELL_TO_OPEN') && (
         <p className="card__note">
-          期权没有自动行情源，买入后市值会一直是空的，需要到总览页点这一行的现价手动填写，
+          期权没有自动行情源，开仓后市值会一直是空的，需要到总览页点这一行的现价手动填写，
           并在价格变动后自己更新。
+        </p>
+      )}
+      {form.event === 'SELL_TO_OPEN' && (
+        <p className="card__note">
+          这里不需要声明是不是备兑：覆盖状态由同平台的正股持仓和现金实时算出，
+          在总览页的期权区块显示，正股卖掉或现金取走后会自动变成裸卖 / 保证金。
         </p>
       )}
       {form.event === 'EXERCISE' && (
         <p className="card__note">
           行权只终结期权本身：已付的权利金整笔计入已实现亏损，账户现金不变。
           按行权价买进或卖出的正股是另一件事，请在「新增交易」里另录一笔普通买入 / 卖出。
+        </p>
+      )}
+      {form.event === 'ASSIGN' && (
+        <p className="card__note">
+          被指派只终结期权本身：已收的净权利金整笔计入已实现收益，账户现金不变。
+          按行权价被动卖出或买进的正股是另一件事，请在「新增交易」里另录一笔普通卖出 / 买入。
         </p>
       )}
     </Modal>

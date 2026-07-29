@@ -1,6 +1,7 @@
 import type {
   Holding,
   Lot,
+  OptionCoverageStatus,
   PlatformBreakdown,
   PlatformHolding,
   PortfolioResponse,
@@ -22,10 +23,104 @@ export interface AggregateInput {
   cash?: CashLedger
 }
 
+interface CoverageMetrics {
+  status: OptionCoverageStatus | null
+  coveredQuantity: number
+  uncoveredQuantity: number
+  underlyingSharesRequired: number
+  cashCollateralRequired: number
+}
+
+const NO_COVERAGE: CoverageMetrics = {
+  status: null,
+  coveredQuantity: 0,
+  uncoveredQuantity: 0,
+  underlyingSharesRequired: 0,
+  cashCollateralRequired: 0,
+}
+
+/**
+ * 同一批正股或现金只能覆盖一组空头合约一次。按到期日、合约代码稳定分配，
+ * 让相同流水每次都得到同样结果；覆盖状态只是当前风险快照，不写回数据库。
+ */
+function allocateCoverage(
+  lots: readonly Lot[],
+  cash: CashLedger | undefined,
+): Map<Lot, CoverageMetrics> {
+  const result = new Map<Lot, CoverageMetrics>()
+  const shares = new Map<string, number>()
+  for (const lot of lots) {
+    if (lot.assetClass !== 'STOCK' || lot.quantity <= QTY_EPSILON) continue
+    const key = `${lot.platformId}\u0000${lot.symbol}`
+    shares.set(key, (shares.get(key) ?? 0) + lot.quantity)
+  }
+
+  const availableCash = new Map<number, number>()
+  for (const [platformId, balance] of cash?.byPlatform ?? []) {
+    if (cash?.trackedPlatforms.has(platformId)) {
+      availableCash.set(platformId, Math.max(0, balance))
+    }
+  }
+
+  const shorts = lots
+    .filter((lot) => lot.assetClass === 'OPTION' && lot.quantity < -QTY_EPSILON)
+    .sort((a, b) => {
+      const expiryA = a.expiry ?? ''
+      const expiryB = b.expiry ?? ''
+      if (expiryA !== expiryB) return expiryA < expiryB ? -1 : 1
+      if (a.symbol !== b.symbol) return a.symbol < b.symbol ? -1 : 1
+      return a.platformId - b.platformId
+    })
+
+  for (const lot of shorts) {
+    const shortQuantity = Math.abs(lot.quantity)
+    let coveredQuantity = 0
+    let underlyingSharesRequired = 0
+    let cashCollateralRequired = 0
+    let coveredStatus: OptionCoverageStatus
+
+    if (lot.optionRight === 'CALL' && lot.underlyingSymbol) {
+      const sharesPerContract = lot.multiplier
+      const key = `${lot.platformId}\u0000${lot.underlyingSymbol}`
+      const available = shares.get(key) ?? 0
+      coveredQuantity = Math.min(
+        shortQuantity,
+        Math.floor((available + QTY_EPSILON) / sharesPerContract),
+      )
+      underlyingSharesRequired = shortQuantity * sharesPerContract
+      shares.set(key, Math.max(0, available - coveredQuantity * sharesPerContract))
+      coveredStatus = 'COVERED'
+    } else {
+      const cashPerContract = (lot.strike ?? 0) * lot.multiplier
+      const available = availableCash.get(lot.platformId) ?? 0
+      coveredQuantity = cashPerContract > 0
+        ? Math.min(shortQuantity, Math.floor((available + 0.005) / cashPerContract))
+        : 0
+      cashCollateralRequired = shortQuantity * cashPerContract
+      availableCash.set(
+        lot.platformId,
+        Math.max(0, available - coveredQuantity * cashPerContract),
+      )
+      coveredStatus = 'CASH_SECURED'
+    }
+
+    const uncoveredQuantity = shortQuantity - coveredQuantity
+    result.set(lot, {
+      status: uncoveredQuantity <= QTY_EPSILON ? coveredStatus : 'NAKED_OR_MARGIN',
+      coveredQuantity,
+      uncoveredQuantity,
+      underlyingSharesRequired,
+      cashCollateralRequired,
+    })
+  }
+  return result
+}
+
 function toPlatformHolding(
   lot: Lot,
   platformNames: ReadonlyMap<number, string>,
   price: number | null,
+  coverage: CoverageMetrics,
 ): PlatformHolding {
   const multiplier = lot.multiplier ?? 1
   const marketValue = price === null ? null : roundMoney(lot.quantity * price * multiplier)
@@ -39,12 +134,19 @@ function toPlatformHolding(
     strike: lot.strike ?? null,
     optionRight: lot.optionRight ?? null,
     quantity: lot.quantity,
+    optionPosition: lot.optionPosition,
     avgCost: lot.avgCost,
     costBasis: lot.costBasis,
+    openingPremium: lot.openingPremium,
     marketValue,
     unrealizedPnl: marketValue === null ? null : roundMoney(marketValue - lot.costBasis),
     realizedPnl: lot.realizedPnl,
     dividendIncome: lot.dividendIncome,
+    coverageStatus: coverage.status,
+    coveredQuantity: coverage.coveredQuantity,
+    uncoveredQuantity: coverage.uncoveredQuantity,
+    underlyingSharesRequired: coverage.underlyingSharesRequired,
+    cashCollateralRequired: coverage.cashCollateralRequired,
   }
 }
 
@@ -65,6 +167,7 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
    * 资金页会另行提示补上资金来源，才能对得上券商账户。
    */
   const cash = input.cash?.tracked ? input.cash : undefined
+  const coverageByLot = allocateCoverage(lots, input.cash)
 
   const bySymbol = new Map<string, Lot[]>()
   for (const lot of lots) {
@@ -88,7 +191,16 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     const realizedPnl = roundMoney(symbolLots.reduce((s, l) => s + l.realizedPnl, 0))
     const dividendIncome = roundMoney(symbolLots.reduce((s, l) => s + l.dividendIncome, 0))
     const dividendTtm = roundMoney(symbolLots.reduce((s, l) => s + l.dividendIncomeTtm, 0))
-    const isOpen = quantity > QTY_EPSILON
+    const openLots = symbolLots.filter((lot) => Math.abs(lot.quantity) > QTY_EPSILON)
+    const isOpen = openLots.length > 0
+    const positions = new Set(openLots.map((lot) => lot.optionPosition).filter(Boolean))
+    const optionPosition = instrument.assetClass !== 'OPTION' || positions.size === 0
+      ? null
+      : positions.size > 1
+        ? 'MIXED'
+        : [...positions][0]!
+    const openingPremium = roundMoney(symbolLots.reduce((s, l) => s + l.openingPremium, 0))
+    const openCostExposure = roundMoney(openLots.reduce((s, l) => s + Math.abs(l.costBasis), 0))
 
     const marketValue =
       isOpen && price !== null ? roundMoney(quantity * price * multiplier) : isOpen ? null : 0
@@ -109,13 +221,19 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
       strike: instrument.strike ?? null,
       optionRight: instrument.optionRight ?? null,
       quantity,
-      avgCost: isOpen ? roundPrice(costBasis / (quantity * multiplier)) : 0,
+      optionPosition,
+      avgCost:
+        isOpen && optionPosition !== 'MIXED' && Math.abs(quantity) > QTY_EPSILON
+          ? roundPrice(costBasis / (quantity * multiplier))
+          : 0,
       costBasis,
+      openingPremium,
       price,
       prevClose,
       marketValue,
       unrealizedPnl,
-      unrealizedPnlPct: unrealizedPnl === null ? null : safeDiv(unrealizedPnl, costBasis),
+      unrealizedPnlPct:
+        unrealizedPnl === null ? null : safeDiv(unrealizedPnl, openCostExposure),
       dayChange,
       dayChangePct:
         price !== null && prevClose !== null ? safeDiv(price - prevClose, prevClose) : null,
@@ -132,10 +250,34 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
       manualSetAt: quote?.manualSetAt ?? null,
       quoteStale: quote?.stale ?? false,
       quoteFetchedAt: quote?.fetchedAt ?? null,
+      coverageStatus: null,
+      coveredQuantity: 0,
+      uncoveredQuantity: 0,
+      underlyingSharesRequired: 0,
+      cashCollateralRequired: 0,
       platforms: symbolLots
-        .filter((l) => l.quantity > QTY_EPSILON || l.realizedPnl !== 0 || l.dividendIncome !== 0)
-        .map((l) => toPlatformHolding(l, platformNames, price))
+        .filter((l) => Math.abs(l.quantity) > QTY_EPSILON || l.realizedPnl !== 0 || l.dividendIncome !== 0)
+        .map((l) => toPlatformHolding(l, platformNames, price, coverageByLot.get(l) ?? NO_COVERAGE))
         .sort((a, b) => (b.marketValue ?? 0) - (a.marketValue ?? 0)),
+    }
+
+    const shortPlatforms = holding.platforms.filter((platform) => platform.optionPosition === 'SHORT')
+    if (shortPlatforms.length > 0) {
+      holding.coveredQuantity = shortPlatforms.reduce((sum, p) => sum + p.coveredQuantity, 0)
+      holding.uncoveredQuantity = shortPlatforms.reduce((sum, p) => sum + p.uncoveredQuantity, 0)
+      holding.underlyingSharesRequired = shortPlatforms.reduce(
+        (sum, p) => sum + p.underlyingSharesRequired,
+        0,
+      )
+      holding.cashCollateralRequired = roundMoney(shortPlatforms.reduce(
+        (sum, p) => sum + p.cashCollateralRequired,
+        0,
+      ))
+      holding.coverageStatus = holding.uncoveredQuantity > QTY_EPSILON
+        ? 'NAKED_OR_MARGIN'
+        : instrument.optionRight === 'CALL'
+          ? 'COVERED'
+          : 'CASH_SECURED'
     }
 
     if (isOpen) open.push(holding)
@@ -143,8 +285,9 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
   }
 
   const totalMarketValue = roundMoney(open.reduce((s, h) => s + (h.marketValue ?? 0), 0))
+  const totalMarketExposure = roundMoney(open.reduce((s, h) => s + Math.abs(h.marketValue ?? 0), 0))
   for (const h of open) {
-    h.weight = h.marketValue === null ? null : safeDiv(h.marketValue, totalMarketValue)
+    h.weight = h.marketValue === null ? null : safeDiv(Math.abs(h.marketValue), totalMarketExposure)
   }
   open.sort((a, b) => (b.marketValue ?? 0) - (a.marketValue ?? 0))
   // 清仓标的按「这只票总共赚了多少」排，分红也是收益的一部分
@@ -154,6 +297,10 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
   // 已亏损 100%。组合级成本和浮盈只汇总有价持仓，行级仍保留完整成本并返回 null 浮盈。
   const pricedOpen = open.filter((h) => h.marketValue !== null)
   const totalCostBasis = roundMoney(pricedOpen.reduce((s, h) => s + h.costBasis, 0))
+  const totalCostExposure = roundMoney(pricedOpen.reduce(
+    (s, h) => s + h.platforms.reduce((sum, p) => sum + Math.abs(p.costBasis), 0),
+    0,
+  ))
   const totalUnrealized = roundMoney(
     pricedOpen.reduce((s, h) => s + (h.unrealizedPnl ?? 0), 0),
   )
@@ -172,7 +319,7 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     marketValue: totalMarketValue,
     costBasis: totalCostBasis,
     unrealizedPnl: totalUnrealized,
-    unrealizedPnlPct: safeDiv(totalUnrealized, totalCostBasis),
+    unrealizedPnlPct: safeDiv(totalUnrealized, totalCostExposure),
     dayChange: totalDayChange,
     dayChangePct: safeDiv(totalDayChange, prevMarketValue),
     realizedPnl: totalRealized,
@@ -188,7 +335,6 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
   const platforms = buildPlatformBreakdown(
     [...open, ...closed],
     platformNames,
-    totalMarketValue,
     cash,
   )
 
@@ -203,10 +349,10 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
 function buildPlatformBreakdown(
   holdings: readonly Holding[],
   platformNames: ReadonlyMap<number, string>,
-  totalMarketValue: number,
   cash?: CashLedger,
 ): PlatformBreakdown[] {
   const acc = new Map<number, PlatformBreakdown>()
+  const marketExposure = new Map<number, number>()
 
   const blank = (platformId: number, platformName: string): PlatformBreakdown => ({
     platformId,
@@ -230,13 +376,19 @@ function buildPlatformBreakdown(
         acc.set(p.platformId, entry)
       }
       entry.marketValue += p.marketValue ?? 0
+      if (p.marketValue !== null) {
+        marketExposure.set(
+          p.platformId,
+          (marketExposure.get(p.platformId) ?? 0) + Math.abs(p.marketValue),
+        )
+      }
       // 与组合汇总保持同一口径：缺价持仓的市值、成本和浮盈一起排除，
       // 避免平台层出现「市值 0、成本非零、浮盈却为 0」的互相矛盾状态。
       if (p.marketValue !== null) entry.costBasis += p.costBasis
       entry.unrealizedPnl += p.unrealizedPnl ?? 0
       entry.realizedPnl += p.realizedPnl
       entry.dividendIncome += p.dividendIncome
-      if (p.quantity > QTY_EPSILON) entry.holdingCount += 1
+      if (Math.abs(p.quantity) > QTY_EPSILON) entry.holdingCount += 1
     }
   }
 
@@ -255,6 +407,8 @@ function buildPlatformBreakdown(
     entry.cashBalance = balance
   }
 
+  const totalMarketExposure = [...marketExposure.values()].reduce((sum, value) => sum + value, 0)
+
   return [...acc.values()]
     .map((e) => ({
       ...e,
@@ -265,7 +419,7 @@ function buildPlatformBreakdown(
       dividendIncome: roundMoney(e.dividendIncome),
       cashBalance: roundMoney(e.cashBalance),
       totalAssets: roundMoney(e.marketValue + e.cashBalance),
-      weight: safeDiv(e.marketValue, totalMarketValue) ?? 0,
+      weight: safeDiv(marketExposure.get(e.platformId) ?? 0, totalMarketExposure) ?? 0,
     }))
     .sort((a, b) => b.marketValue - a.marketValue)
 }

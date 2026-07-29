@@ -52,14 +52,32 @@ test('期权到期与行权事件的价格和费用必须为 0', () => {
       (error: unknown) =>
         error instanceof HttpError &&
         error.status === 422 &&
-        error.message === '期权到期或行权事件不产生成交价格，价格必须为 0',
+      error.message === '期权到期、行权或指派事件不产生成交价格，价格必须为 0',
     )
     assert.throws(
       () => validateTransactionInput({ ...input, fee: 1 }),
       (error: unknown) =>
         error instanceof HttpError &&
         error.status === 422 &&
-        error.message === '期权到期或行权事件不产生交易费用，费用必须为 0',
+      error.message === '期权到期、行权或指派事件不产生交易费用，费用必须为 0',
     )
   }
+})
+
+test('卖出开仓费用不能超过权利金总额', () => {
+  const input = {
+    type: 'SELL_TO_OPEN' as const,
+    quantity: 1,
+    price: 0.01,
+    fee: 1,
+    multiplier: 100,
+  }
+  assert.equal(validateTransactionInput(input), input)
+  assert.throws(
+    () => validateTransactionInput({ ...input, fee: 1.01 }),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.status === 422 &&
+      error.message === '卖出开仓费用不能超过收到的权利金总额',
+  )
 })

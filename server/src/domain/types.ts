@@ -1,7 +1,9 @@
 /**
  * EQUITY_AWARD = 已归属并到账的股权激励；price 是归属日每股公允价值。
  * SPLIT = 拆股/合股；quantity 是换股比例（4:1 拆股为 4，1:10 合股为 0.1）。
- * EXPIRE / EXERCISE = 期权到期或行权；quantity 是终结张数，price 与 fee 为 0。
+ * BUY_TO_OPEN / SELL_TO_CLOSE = 期权多头的开仓与平仓。
+ * SELL_TO_OPEN / BUY_TO_CLOSE = 期权空头的开仓与回补。
+ * EXPIRE / EXERCISE / ASSIGN = 期权终结事件；quantity 是终结张数，price 与 fee 为 0。
  */
 export type TransactionType =
   | 'BUY'
@@ -11,10 +13,21 @@ export type TransactionType =
   | 'SPLIT'
   | 'EXPIRE'
   | 'EXERCISE'
+  | 'BUY_TO_OPEN'
+  | 'SELL_TO_CLOSE'
+  | 'SELL_TO_OPEN'
+  | 'BUY_TO_CLOSE'
+  | 'ASSIGN'
 
 export type AssetClass = 'STOCK' | 'OPTION'
 
 export type OptionRight = 'CALL' | 'PUT'
+
+export type OptionPosition = 'LONG' | 'SHORT'
+
+export type HoldingOptionPosition = OptionPosition | 'MIXED'
+
+export type OptionCoverageStatus = 'COVERED' | 'CASH_SECURED' | 'NAKED_OR_MARGIN'
 
 /** 买卖之外的现金变动。入金/利息为进账，出金/账户费用为出账。 */
 export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
@@ -90,10 +103,17 @@ export interface Lot {
   strike: number | null
   optionRight: OptionRight | null
   quantity: number
-  /** 加权平均成本（含买入费用），持仓为 0 时为 0 */
+  /** 期权多头/空头方向；股票和已平仓期权为 null。 */
+  optionPosition: OptionPosition | null
+  /** 加权平均开仓价（已按开仓费用调整），持仓为 0 时为 0。 */
   avgCost: number
-  /** 剩余持仓的总成本 = quantity * avgCost * multiplier */
+  /**
+   * 剩余持仓的开仓价值。多头为正的成本，空头为负的净收权利金，
+   * 因而始终满足 costBasis = quantity * avgCost * multiplier。
+   */
   costBasis: number
+  /** 空头未平仓部分在开仓时实际收到的净权利金；多头和已平仓期权为 0。 */
+  openingPremium: number
   /** 累计已实现盈亏（已扣除买卖两端费用） */
   realizedPnl: number
   /**
@@ -136,12 +156,22 @@ export interface PlatformHolding {
   strike: number | null
   optionRight: OptionRight | null
   quantity: number
+  optionPosition: OptionPosition | null
   avgCost: number
   costBasis: number
+  openingPremium: number
   marketValue: number | null
   unrealizedPnl: number | null
   realizedPnl: number
   dividendIncome: number
+  coverageStatus: OptionCoverageStatus | null
+  /** 当前被同平台正股或现金覆盖的空头张数。 */
+  coveredQuantity: number
+  uncoveredQuantity: number
+  /** Covered Call 需要占用的同平台正股数量。 */
+  underlyingSharesRequired: number
+  /** Cash-Secured Put 需要预留的潜在行权现金。 */
+  cashCollateralRequired: number
 }
 
 /** 跨平台合并后的标的持仓 */
@@ -155,8 +185,10 @@ export interface Holding {
   strike: number | null
   optionRight: OptionRight | null
   quantity: number
+  optionPosition: HoldingOptionPosition | null
   avgCost: number
   costBasis: number
+  openingPremium: number
   price: number | null
   prevClose: number | null
   marketValue: number | null
@@ -177,6 +209,11 @@ export interface Holding {
   manualSetAt: string | null
   quoteStale: boolean
   quoteFetchedAt: string | null
+  coverageStatus: OptionCoverageStatus | null
+  coveredQuantity: number
+  uncoveredQuantity: number
+  underlyingSharesRequired: number
+  cashCollateralRequired: number
   platforms: PlatformHolding[]
 }
 

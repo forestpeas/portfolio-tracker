@@ -38,33 +38,74 @@ interface Filter {
 const EMPTY_FILTER: Filter = { symbol: '', platformId: '', type: '', from: '', to: '' }
 
 /**
- * 流水类型的展示口径：标签文字 + 胶囊配色 + 金额列的含义。
+ * 流水类型的展示口径：标签文字 + 胶囊配色 + 金额列的含义 + 费用怎么并进金额。
  *
  * `amount` 说明这一行的金额是什么，各类型都不同——买入是支出、卖出是到手、
  * 分红是税后到手、股权激励是归属价值（不动现金）。混成一句「金额」会让人
  * 把归属价值读成一笔买入支出。拆合股和期权终结事件根本没有金额，`amount` 为 null。
+ *
+ * `feeSign` 是费用并进金额的方向：付钱的一边费用推高成本（+1），收钱的一边
+ * 费用从收入里扣（−1）。恒为 0 的费用直接标 0，不必假装它有方向。
  */
 const TYPE_META: Record<
   TransactionType,
-  { label: string; className: string; amount: string | null }
+  { label: string; className: string; amount: string | null; feeSign: 1 | -1 | 0 }
 > = {
-  BUY: { label: '买入', className: 'tag--buy', amount: '本次支出' },
-  SELL: { label: '卖出', className: 'tag--sell', amount: '本次到手' },
-  DIVIDEND: { label: '分红', className: 'tag--dividend', amount: '税后到手' },
+  BUY: { label: '买入', className: 'tag--buy', amount: '本次支出', feeSign: 1 },
+  SELL: { label: '卖出', className: 'tag--sell', amount: '本次到手', feeSign: -1 },
+  DIVIDEND: { label: '分红', className: 'tag--dividend', amount: '税后到手', feeSign: -1 },
   // 股权激励既不是买也不是卖，也不是分红——用中性描边档，同 tag--cash-minor 的理由：
   // 它没有方向，涂红绿会在「绿涨红跌」开关上线时传达一个不存在的方向。
-  EQUITY_AWARD: { label: '股权激励', className: 'tag--award', amount: '归属价值' },
+  EQUITY_AWARD: { label: '股权激励', className: 'tag--award', amount: '归属价值', feeSign: 0 },
   // 拆合股同理没有方向，而且连金额都没有：不产生现金流，也不改变总成本。
   // 与股权激励共用中性档但走描边，两者会在同一列里出现，实心/描边才分得开。
-  SPLIT: { label: '拆股 / 合股', className: 'tag--split', amount: null },
-  // 到期和行权都是「合约归零」：不产生现金流，剩余权利金转成已实现亏损。
-  // 亏损是结果不是方向，涂成卖出那档红会让人以为收到了钱，所以同样走中性描边档。
-  // 两者分开成两个标签而不是合成「终结」：行权后账户里会多出正股，到期不会，
-  // 事后核对时这个区别决定了该不该再去找一笔正股流水。
-  EXPIRE: { label: '到期作废', className: 'tag--expire', amount: null },
-  EXERCISE: { label: '行权', className: 'tag--exercise', amount: null },
+  SPLIT: { label: '拆股 / 合股', className: 'tag--split', amount: null, feeSign: 0 },
+  // 到期、行权和被指派都是「合约归零」：不产生现金流，未了结部分的权利金一次性
+  // 转成已实现盈亏。盈亏是结果不是方向，涂成买卖那两档会让人以为账上进出了钱，
+  // 所以同拆合股走中性描边档。
+  // 三者分开成三个标签而不是合成「终结」：行权后账户里会多出正股，被指派后会少掉
+  // （或多出）正股，到期什么都不会发生。事后核对时这个区别决定了该不该再去找一笔正股流水。
+  EXPIRE: { label: '到期作废', className: 'tag--expire', amount: null, feeSign: 0 },
+  EXERCISE: { label: '行权', className: 'tag--exercise', amount: null, feeSign: 0 },
+  ASSIGN: { label: '被指派', className: 'tag--assign', amount: null, feeSign: 0 },
+  // 期权四个方向写全名，不用「买入 / 卖出」：买入既可能建立多头也可能回补空头，
+  // 卖出既可能了结多头也可能卖出开仓，两个字承载不了这个区别，而两边的成本、
+  // 现金和盈亏算法完全相反。
+  //
+  // 配色分两个轴，比四种互不相干的颜色更好记：色系跟着现金方向走（同股票买卖，
+  // 买入档 = 付钱，卖出档 = 收钱），实心 / 描边跟着开仓平仓走（实心 = 建立了仓位，
+  // 描边 = 仓位正在消失）。光靠标签文字区分的话，「卖出开仓」和「卖出平仓」
+  // 只差一个字，恰恰是最需要分清的一对。
+  BUY_TO_OPEN: {
+    label: '买入开仓',
+    className: 'tag--buy-open',
+    amount: '本次支出',
+    feeSign: 1,
+  },
+  SELL_TO_CLOSE: {
+    label: '卖出平仓',
+    className: 'tag--sell-close',
+    amount: '本次到手',
+    feeSign: -1,
+  },
+  SELL_TO_OPEN: {
+    label: '卖出开仓',
+    className: 'tag--sell-open',
+    amount: '收到权利金',
+    feeSign: -1,
+  },
+  BUY_TO_CLOSE: {
+    label: '买入平仓',
+    className: 'tag--buy-close',
+    amount: '支付回补权利金',
+    feeSign: 1,
+  },
 }
 
+
+/** 期权终结事件：合约归零，没有价格、费用与现金流，日期是事件日而非成交日 */
+const isTerminalType = (type: TransactionType) =>
+  type === 'EXPIRE' || type === 'EXERCISE' || type === 'ASSIGN'
 
 export function Transactions() {
   const [filter, setFilter] = useState<Filter>(EMPTY_FILTER)
@@ -135,14 +176,21 @@ export function Transactions() {
             同一次拆股在其他平台上是各自独立的记录，只删这一笔的话，其余平台的股数仍按
             拆股后计算。
           </>
-        ) : t.type === 'EXPIRE' || t.type === 'EXERCISE' ? (
+        ) : isTerminalType(t.type) ? (
           /* 终结事件删掉之后合约会「复活」成未平仓持仓，而它多半早就过期了——
-           * 这个后果比一笔普通买卖的撤销更违反直觉，值得单独说一句。 */
+           * 这个后果比一笔普通买卖的撤销更违反直觉，值得单独说一句。
+           * 多头和空头复活出来的东西不一样：行权撤销的是一笔已实现亏损，
+           * 被指派撤销的是一笔已实现收益，还会把回补负债重新挂回账上。
+           * 到期两边都可能，只能说盈亏。 */
           <>
             确定删除 <strong>{t.tradeDate}</strong> 这笔 <strong>{name}</strong> {meta.label}
             （{formatQty(t.quantity)} 张）？
             <br />
-            删除后这 {formatQty(t.quantity)} 张会重新计为未平仓持仓，已实现亏损相应转回浮动亏损。
+            {t.type === 'EXERCISE'
+              ? `删除后这 ${formatQty(t.quantity)} 张会重新计为未平仓多头，已实现亏损相应转回浮动亏损。`
+              : t.type === 'ASSIGN'
+                ? `删除后这 ${formatQty(t.quantity)} 张会重新计为未平仓空头，已收权利金从已实现收益转回浮动盈亏，回补负债重新计入持仓。`
+                : `删除后这 ${formatQty(t.quantity)} 张会重新计为未平仓持仓，已实现盈亏相应转回浮动盈亏。`}
           </>
         ) : (
           <>
@@ -187,7 +235,7 @@ export function Transactions() {
    * 编辑时按流水本身挑表单，而不是按用户从哪个按钮进来的。
    *
    * SPLIT 没有平台、价格和费用；期权的标的是四个字段拼出来的合约、数量单位是张，
-   * 到期和行权连价格都没有。两者都放不进通用表单，各有专用入口。
+   * 到期、行权和被指派连价格都没有。两者都放不进通用表单，各有专用入口。
    */
   const openEdit = (t: Transaction) => {
     setEditing(t)
@@ -225,7 +273,7 @@ export function Transactions() {
             className="btn"
             onClick={openNewOption}
             disabled={noPlatform}
-            title={noPlatform ? '请先在「平台管理」创建平台' : '买卖、到期与行权'}
+            title={noPlatform ? '请先在「平台管理」创建平台' : '开仓、平仓、到期与行权'}
           >
             期权
           </button>
@@ -316,8 +364,17 @@ export function Transactions() {
             <option value="DIVIDEND">分红</option>
             <option value="EQUITY_AWARD">股权激励</option>
             <option value="SPLIT">拆股 / 合股</option>
-            <option value="EXPIRE">到期作废</option>
-            <option value="EXERCISE">行权</option>
+            {/* 期权单独分一组：这七项只对期权成立，混在股票动作里会让人以为
+              * 「卖出开仓」也能用在股票上。四个方向写全名，理由同类型标签。 */}
+            <optgroup label="期权">
+              <option value="BUY_TO_OPEN">买入开仓</option>
+              <option value="SELL_TO_CLOSE">卖出平仓</option>
+              <option value="SELL_TO_OPEN">卖出开仓</option>
+              <option value="BUY_TO_CLOSE">买入平仓</option>
+              <option value="EXPIRE">到期作废</option>
+              <option value="EXERCISE">行权</option>
+              <option value="ASSIGN">被指派</option>
+            </optgroup>
           </select>
         </div>
         <div className="field">
@@ -371,23 +428,29 @@ export function Transactions() {
                 const meta = TYPE_META[t.type]
                 const isSplit = t.type === 'SPLIT'
                 const option = isOption(t)
-                const terminal = t.type === 'EXPIRE' || t.type === 'EXERCISE'
+                const terminal = isTerminalType(t.type)
                 const name = displaySymbol(t)
                 // 期权按每股权利金报价，一张合约对应 multiplier 股。漏掉乘数的话
                 // 一笔 $5 的买入会显示成 $5 而不是 $500，整整差 100 倍——这是本页
                 // 唯一一处「不报错但数字全错」的地方。
                 const gross = t.quantity * t.price * t.multiplier
-                // 买入是支出，卖出是到手，分红是税后到手——都用同一列展示净额。
+                // 付钱的一边（买入、买入开仓、买入平仓）费用推高支出，收钱的一边
+                // （卖出、卖出平仓、卖出开仓、分红）费用从收入里扣。
                 // 股权激励没有现金进出，这一列是归属价值本身（fee 恒为 0，不参与）。
                 // 拆合股连金额都没有：不动现金、不动总成本，quantity 是比例不是股数，
                 // 乘出来的 0 是个纯粹的伪数字，整列显示 —。
-                // 到期和行权同样没有金额：合约归零不产生任何现金流。
-                const net = t.type === 'BUY' ? gross + t.fee : t.type === 'EQUITY_AWARD' ? gross : gross - t.fee
+                // 到期、行权和被指派同样没有金额：合约归零不产生任何现金流。
+                const net = gross + meta.feeSign * t.fee
                 const noAmount = isSplit || terminal
+                // 归属价值不是现金流，说什么必须直接写在格子里。
+                // 期权四个方向同理：同一列里「收到权利金」和「支付回补权利金」
+                // 都是不带符号的正数，光看数字分不出钱是进来还是出去，
+                // 而这恰恰是卖方期权最容易记反的一件事。
+                const amountLabel = noAmount ? null : option || t.type === 'EQUITY_AWARD' ? meta.amount : null
                 return (
                   <tr key={t.id}>
                     {/* 拆合股的日期是「生效日」——换股在这天开盘前就完成了，不是一次成交。
-                      * 到期/行权的日期同理是「事件日期」，不是成交日。
+                      * 期权终结事件的日期同理是「事件日期」，不是成交日。
                       * 和下面的换股比例同一个处理：改了含义的格子都把新名字摆在明面上，
                       * 只挂 title 的话触屏和读屏都读不到。 */}
                     <td className="tnum">
@@ -445,18 +508,17 @@ export function Transactions() {
                       )}
                     </td>
                     <td className="tnum">{!noAmount && t.fee ? formatMoney(t.fee) : '—'}</td>
-                    {/* 归属价值不是现金流，必须直接显示语义；title 只作为其他类型的补充说明。 */}
                     <td
                       title={
                         meta.amount ??
-                        (isSplit ? '拆股/合股不产生现金流' : '到期/行权不产生现金流')
+                        (isSplit ? '拆股/合股不产生现金流' : '到期/行权/被指派不产生现金流')
                       }
                     >
                       {noAmount ? (
                         <span className="tnum">—</span>
-                      ) : t.type === 'EQUITY_AWARD' ? (
+                      ) : amountLabel ? (
                         <span className="tx-cell">
-                          <span className="tx-cell__label">归属价值</span>
+                          <span className="tx-cell__label">{amountLabel}</span>
                           <span className="tnum">{formatMoney(net)}</span>
                         </span>
                       ) : (

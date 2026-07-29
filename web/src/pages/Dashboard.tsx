@@ -11,7 +11,7 @@ import {
   IconX,
 } from '../components/icons'
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
-import type { Holding } from '../types'
+import type { Holding, OptionCoverageStatus } from '../types'
 import {
   dividendClass,
   formatMoney,
@@ -33,6 +33,60 @@ import {
 function toneName(v: number | null | undefined): 'up' | 'down' | 'flat' {
   if (v === null || v === undefined || !Number.isFinite(v) || v === 0) return 'flat'
   return v > 0 ? 'up' : 'down'
+}
+
+/**
+ * 这张合约是不是已经了结了。
+ *
+ * 不能只看净张数是不是 0：同一张合约在 A 平台多头一张、B 平台空头一张，
+ * 净张数正好是 0，但两边都还挂着，任何一边都可能被行权。后端把这种情形标成
+ * MIXED 并仍然放在未平仓列表里，这里跟着它走，不要自己用 quantity 判断。
+ */
+function isClosedHolding(h: Holding) {
+  return h.optionPosition === null && h.quantity === 0
+}
+
+/**
+ * 空头覆盖状态的展示口径。
+ *
+ * 覆盖不足是这一页唯一一处真正的风险信号：正股或现金兜不住的那部分空头，
+ * 被指派时需要追加正股、现金或保证金。所以它是唯一涂色的一档，走橙——同
+ * 「行情过期」「临近到期」，都是「这条数据要你去处理」，而不是红绿那套涨跌方向。
+ * 备兑和现金担保是「已经安排妥了」，走中性描边，不占颜色预算。
+ */
+const COVERAGE_META: Record<
+  OptionCoverageStatus,
+  { label: string; className: string; hint: string }
+> = {
+  COVERED: {
+    label: '备兑',
+    className: 'tag--covered',
+    hint: '同平台持有足够正股，被行权时直接交股，不用另外掏钱',
+  },
+  CASH_SECURED: {
+    label: '现金担保',
+    className: 'tag--covered',
+    hint: '同平台现金足够买下被指派的正股',
+  },
+  NAKED_OR_MARGIN: {
+    label: '裸卖 / 保证金',
+    className: 'tag--naked',
+    hint: '正股或现金不足以覆盖，被行权时需要补足保证金',
+  },
+}
+
+/** 裸卖 Call 与 Put 的最坏风险不同，不能共用“亏损没有上限”的说明。 */
+function coverageMeta(status: OptionCoverageStatus | null, right: Holding['optionRight']) {
+  if (!status) return null
+  const meta = COVERAGE_META[status]
+  if (status !== 'NAKED_OR_MARGIN') return meta
+  return {
+    ...meta,
+    hint:
+      right === 'CALL'
+        ? '未覆盖的 Call 随正股上涨可能产生没有上限的亏损'
+        : '未全额担保的 Put 被指派时需要补足买入正股的现金；最大损失有限',
+  }
 }
 
 export function Dashboard() {
@@ -100,11 +154,36 @@ export function Dashboard() {
   // 没有期权时不拆块：「股票持仓」这个标题只有在旁边真有另一类资产时才有意义，
   // 否则它是在解释一个不存在的对比。
   const showStocks = options.length === 0 || stocks.length > 0
-  // 期权到期不会自动归零——持仓要等用户补一笔到期作废或行权。所以「已过期还挂着」
+  // 期权到期不会自动归零——持仓要等用户补一笔终结事件。所以「已过期还挂着」
   // 是一条待办，光靠行内的倒计时不够，得在区块顶上说一次。
+  // 空头同样要算进来：卖出的合约过期后不补一笔到期作废或被指派，回补负债会
+  // 一直挂在市值里，已收的权利金也永远转不成已实现收益。
   const expiredOpen = options.filter(
-    (h) => h.quantity > 0 && h.expiry !== null && expiryStatus(h.expiry) === 'expired',
+    (h) => !isClosedHolding(h) && h.expiry !== null && expiryStatus(h.expiry) === 'expired',
   )
+  // 过期未了结的空头单独数一次：多头放着不管只是数字不准，空头放着不管是
+  // 「可能已经被指派、正股已经变动，而账上还没记」——两者的紧迫程度不一样。
+  const expiredShort = expiredOpen.filter((h) => h.optionPosition !== 'LONG')
+  // 覆盖不足的空头是这一页唯一没有上限的风险，必须在区块顶上单说，
+  // 不能只靠行内一个胶囊。
+  const nakedShort = options.filter(
+    (h) => !isClosedHolding(h) && h.coverageStatus === 'NAKED_OR_MARGIN',
+  )
+  const nakedCallCount = nakedShort.filter((h) => h.optionRight === 'CALL').length
+  const nakedPutCount = nakedShort.filter((h) => h.optionRight === 'PUT').length
+  // 多空各几个摆在标题旁：卖出的合约是负债不是资产，一个合并的总数会让人
+  // 以为这一整块都是自己买来的东西。全是多头时不啰嗦，只报总数。
+  // 按 optionPosition 分而不是按张数正负分：已了结的合约那一项是 null，
+  // 打开「显示已清仓」时不该被算进任何一边。
+  const optionCount = (() => {
+    const shorts = options.filter((h) => h.optionPosition === 'SHORT').length
+    const mixed = options.filter((h) => h.optionPosition === 'MIXED').length
+    const longs = options.filter((h) => h.optionPosition === 'LONG').length
+    if (shorts === 0 && mixed === 0) return `${options.length} 个合约`
+    const parts = [`买入 ${longs}`, `卖出 ${shorts}`]
+    if (mixed > 0) parts.push(`多空并存 ${mixed}`)
+    return `${options.length} 个合约 · ${parts.join(' · ')}`
+  })()
   // 首屏还没有数据时，指标区显示骨架而不是「—」，少一次数字跳动
   const pending = loading && !data
   // 现金支出缺少资金来源时，流水净额不能当真实现金展示
@@ -318,19 +397,50 @@ export function Dashboard() {
             <div>
               <div className="section-head">
                 <h2 className="section-head__title">期权持仓</h2>
-                <span className="section-head__count">{options.length} 张合约</span>
+                {/* 多空各几个要摆在标题旁：卖出的合约是负债不是资产，
+                  * 一个合并的总数会让人以为这一整块都是自己买来的东西。 */}
+                <span className="section-head__count">{optionCount}</span>
                 <div className="topbar__spacer" />
                 {!showStocks && closedToggle}
               </div>
 
-              {/* 到期不会自动平仓：合约过期后持仓还挂在这里，得补一笔到期作废或行权
+              {/* 到期不会自动平仓：合约过期后持仓还挂在这里，得补一笔终结事件
                 * 才会归零。不说一句的话，这些行看起来就只是「行情没更新」。 */}
               {expiredOpen.length > 0 && (
                 <div className="alert alert--warn">
                   <IconAlertTriangle size={15} className="alert__icon" />
                   <div className="alert__text">
                     有 {expiredOpen.length} 个合约已过到期日但仍计为持仓。到期不会自动平仓，
-                    请到「交易流水」录入到期作废或行权，持仓和已实现盈亏才会结清。
+                    请到「交易流水」录入到期作废
+                    {expiredShort.length > 0 ? '、行权或被指派' : '或行权'}
+                    ，持仓和已实现盈亏才会结清。
+                    {expiredShort.length > 0 && (
+                      <>
+                        其中 {expiredShort.length} 个是卖出的合约——如果被对手方行权，
+                        正股已经成交了，还要另录一笔正股买卖。
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 覆盖不足会在被行权时产生额外资金需求；其中只有未覆盖 Call 的
+                * 潜在亏损没有上限。这里按 Call / Put 分开说明，避免夸大 Put 风险。 */}
+              {nakedShort.length > 0 && (
+                <div className="alert alert--warn">
+                  <IconAlertTriangle size={15} className="alert__icon" />
+                  <div className="alert__text">
+                    有 {nakedShort.length} 个卖出的合约缺少足额的正股或现金覆盖，
+                    被指派时需要补足保证金。
+                    {nakedCallCount > 0 && (
+                      <>其中 {nakedCallCount} 个 Call 的未覆盖部分可能产生没有上限的亏损。</>
+                    )}
+                    {nakedPutCount > 0 && (
+                      <>
+                        其中 {nakedPutCount} 个 Put 的最大损失有限，但被指派时仍要补足买入正股的现金。
+                      </>
+                    )}
+                    展开对应行可查看每个平台的未覆盖张数和全部仓位所需的正股或现金。
                   </div>
                 </div>
               )}
@@ -341,10 +451,14 @@ export function Dashboard() {
                     <thead>
                       <tr>
                         <th>合约</th>
-                        <th>张数</th>
-                        <th>成本价</th>
+                        {/* 「张数」对空头是负数，「成本价」对空头是收到的权利金，
+                          * 「市值」对空头是买回来要付的钱。三列的含义都随方向翻转，
+                          * 表头写死一个说法必然有一半的行对不上，所以由行内的
+                          * 小标签逐格说明，表头只留最中性的名字。 */}
+                        <th>方向 / 张数</th>
+                        <th>开仓权利金</th>
                         <th>现价</th>
-                        <th>市值</th>
+                        <th>市值 / 回补负债</th>
                         <th>浮动盈亏</th>
                         <th>到期</th>
                         <th>占比</th>
@@ -363,11 +477,13 @@ export function Dashboard() {
                     </tbody>
                   </table>
                 </div>
-                {/* 这两句摆在表下而不是塞进表头：它们解释的是「市值为什么是这个数」，
+                {/* 这几句摆在表下而不是塞进表头：它们解释的是「市值为什么是这个数」，
                   * 而那正是这张表最容易被读错的地方——1 张 × $8.00 看起来该是 $8。 */}
                 <p className="table-note">
-                  成本价与现价都是每股权利金，1 张合约对应 100 股正股，市值 = 张数 × 现价 × 100。
+                  权利金与现价都是每股报价，1 张合约对应 100 股正股，金额 = 张数 × 价格 × 100。
                   期权没有行情源，现价需要自己点开填写并在价格变动后更新。
+                  卖出的合约张数记为负数，市值是「现在买回来要付多少」，
+                  所以现价涨了反而是浮亏。
                 </p>
               </div>
             </div>
@@ -378,13 +494,17 @@ export function Dashboard() {
           <h2 className="card__title">平台分布</h2>
           <div className="bar-list">
             {(data?.platforms ?? [])
-              .filter((p) => p.marketValue > 0)
+              // 平台权重按绝对市值敞口计算；只有空头的平台净市值为负，也必须展示。
+              .filter((p) => (p.weight ?? 0) > 0)
               .map((p) => (
                 <div key={p.platformId}>
                   <div className="bar-row__head">
                     <span className="bar-row__name">{p.platformName}</span>
                     <span className="bar-row__value tnum">
-                      {formatMoney(p.marketValue)} · {formatPct(p.weight)}
+                      {p.marketValue < 0
+                        ? `净负债 ${formatMoney(Math.abs(p.marketValue))}`
+                        : formatMoney(p.marketValue)}{' '}
+                      · {formatPct(p.weight)}
                     </span>
                   </div>
                   <div className="bar-row__track">
@@ -402,7 +522,7 @@ export function Dashboard() {
                   </div>
                 </div>
               ))}
-            {(data?.platforms ?? []).every((p) => p.marketValue === 0) && (
+            {(data?.platforms ?? []).every((p) => (p.weight ?? 0) === 0) && (
               <EmptyState compact>暂无持仓市值</EmptyState>
             )}
           </div>
@@ -640,12 +760,22 @@ function HoldingRows({ holding: h, expanded, onToggle, price }: RowProps) {
  * 分红和今日涨跌不是「暂时没数据」而是「不存在」：期权不分红，也没有前收价
  * 可比。留着两个永远是「—」的列，会让人以为总有一天它们会填上数字。
  * 到期那一列反过来——它是期权独有的，且过了期不会自动平仓，必须常驻可见。
+ *
+ * 多头和空头共用这张表，但同一列的含义会翻转：空头的张数是负数，「成本价」
+ * 是收到的权利金而不是付出的钱，市值是买回来要付的负债而不是资产。
+ * 所以每一格都带一行小标签说明自己是哪一种，不靠表头统一解释。
  */
 function OptionRows({ holding: h, expanded, onToggle, price }: RowProps) {
-  const isClosed = h.quantity === 0
+  const isClosed = isClosedHolding(h)
+  const short = h.optionPosition === 'SHORT'
+  const mixed = h.optionPosition === 'MIXED'
   const status = h.expiry ? expiryStatus(h.expiry) : 'normal'
-  // 已清仓的合约不再提醒到期：它已经了结了，那条倒计时只会干扰
+  // 已了结的合约不再提醒到期：它已经结清了，那条倒计时只会干扰
   const flag = isClosed ? 'normal' : status
+  const coverage = coverageMeta(h.coverageStatus, h.optionRight)
+  // 空头的成本价是「当初每股收了多少」，从已收净权利金反推。costBasis 对空头是
+  // 负数，avgCost 跟着也是负数，直接印出来是个没人认得的 −$3.20。
+  const openPrice = short ? Math.abs(h.avgCost) : h.avgCost
   return (
     <>
       <tr className={`clickable${expanded ? ' expanded' : ''}`} onClick={onToggle}>
@@ -660,28 +790,84 @@ function OptionRows({ holding: h, expanded, onToggle, price }: RowProps) {
               <span className="symbol-cell__ticker">
                 {displaySymbol(h)}
                 {isClosed && <span className="tag tag--closed">已了结</span>}
+                {/* 覆盖不足需要用户追加正股、现金或保证金，优先于其他状态显示。 */}
+                {!isClosed && coverage && (
+                  <span className={`tag ${coverage.className}`} title={coverage.hint}>
+                    {coverage.label}
+                  </span>
+                )}
                 {/* 已过期还挂在持仓里是一条待办，不是一个状态装饰 */}
-                {flag === 'expired' && <span className="tag tag--expired">已过期未平仓</span>}
+                {flag === 'expired' && <span className="tag tag--expired">已过期未了结</span>}
                 {flag === 'soon' && <span className="tag tag--expiring">临近到期</span>}
                 {/* 期权没有自动行情，缺价时市值整行是空的，得说明是因为还没填 */}
                 {!isClosed && h.price === null && <span className="tag tag--manual">待填现价</span>}
               </span>
+              {/* 同一张合约一个平台买、另一个平台卖时，净张数可能正好是 0，
+                * 但两边都还挂着，任何一边都可能被行权。这一行不解释的话，
+                * 上面那个 0 张会被读成「已经平掉了」。 */}
+              {mixed && (
+                <span className="symbol-cell__name">
+                  多头与空头分别在不同平台，展开可见各自张数
+                </span>
+              )}
               {/* 手动价的时间就是这个数字的全部可信度来源：期权没有行情源，
                 * 不说「什么时候填的」，$8.00 看起来和实时报价没有区别。 */}
-              {h.isManualPrice && h.manualSetAt && (
+              {!mixed && h.isManualPrice && h.manualSetAt && (
                 <span className="symbol-cell__name">手动价 · {formatTime(h.manualSetAt)}</span>
               )}
             </span>
           </div>
         </td>
-        <td className="tnum">{isClosed ? '—' : formatQty(h.quantity)}</td>
-        <td className="tnum">{isClosed ? '—' : formatPrice(h.avgCost)}</td>
+        {/* 方向必须和张数同格：−1 张在一列数字里太容易被看成排版问题，
+          * 而「买入 1 张」和「卖出 1 张」是完全相反的两笔仓位。 */}
+        <td className="tnum">
+          {isClosed ? (
+            '—'
+          ) : (
+            <span className="tx-cell">
+              <span className="tx-cell__label">
+                {mixed ? '多空并存' : short ? '卖出' : '买入'}
+              </span>
+              <span>{formatQty(Math.abs(h.quantity))} 张</span>
+            </span>
+          )}
+        </td>
+        {/* 多头这一格是「每股付了多少」，空头是「每股收了多少」——同一个数字，
+          * 相反的方向。空头还要给出已收净权利金总额：那是这笔仓位最好的结果，
+          * 合约作废时全部落袋。 */}
+        <td className="tnum">
+          {isClosed || mixed ? (
+            '—'
+          ) : short ? (
+            <span className="tx-cell">
+              <span className="tx-cell__label">已收权利金</span>
+              <span>{formatPrice(openPrice)}</span>
+              <span className="cell-sub">共 {formatMoney(h.openingPremium)}</span>
+            </span>
+          ) : (
+            formatPrice(openPrice)
+          )}
+        </td>
         {/* 已了结的合约不给编辑现价：股票清仓后现价还有意义（那只股票还在交易），
           * 期权了结后合约本身已经不存在了，一个可点的价格只会让人以为还能改出点什么。 */}
         <td className="tnum" onClick={(e) => e.stopPropagation()}>
           {isClosed ? '—' : <PriceCell holding={h} price={price} />}
         </td>
-        <td className="tnum">{isClosed ? '—' : formatMoney(h.marketValue)}</td>
+        {/* 空头的市值是负数，它不是「值这么多钱」而是「买回来要付这么多」。
+          * 直接印一个 −$450.00 在「市值」列下，会被读成资产亏了 450，
+          * 实际是一笔还没结清的负债。 */}
+        <td className="tnum">
+          {isClosed ? (
+            '—'
+          ) : short && h.marketValue !== null ? (
+            <span className="tx-cell">
+              <span className="tx-cell__label">回补负债</span>
+              <span>{formatMoney(Math.abs(h.marketValue))}</span>
+            </span>
+          ) : (
+            formatMoney(h.marketValue)
+          )}
+        </td>
         <td className={`tnum ${pnlClass(h.unrealizedPnl)}`}>
           {isClosed ? (
             <span className={pnlClass(h.realizedPnl)}>
@@ -710,6 +896,8 @@ function OptionRows({ holding: h, expanded, onToggle, price }: RowProps) {
             '—'
           )}
         </td>
+        {/* 占比按市值绝对值算：空头的市值是负数，照原样除下去会得到一个负占比，
+          * 而它占用的风险敞口和同等规模的多头一样真实。 */}
         <td className="tnum">
           {isClosed ? (
             '—'
@@ -728,24 +916,75 @@ function OptionRows({ holding: h, expanded, onToggle, price }: RowProps) {
       </tr>
 
       {expanded &&
-        h.platforms.map((p, i) => (
-          <tr
-            key={p.platformId}
-            className={`subrow${i === h.platforms.length - 1 ? ' subrow--last' : ''}`}
-          >
-            <td>{p.platformName}</td>
-            <td className="tnum">{p.quantity > 0 ? formatQty(p.quantity) : '—'}</td>
-            <td className="tnum">{p.quantity > 0 ? formatPrice(p.avgCost) : '—'}</td>
-            <td />
-            <td className="tnum">{p.quantity > 0 ? formatMoney(p.marketValue) : '—'}</td>
-            <td className={`tnum ${pnlClass(p.unrealizedPnl)}`}>
-              {p.quantity > 0 ? formatMoney(p.unrealizedPnl, { sign: true }) : '—'}
-            </td>
-            <td className={`tnum ${pnlClass(p.realizedPnl)}`} colSpan={2}>
-              {p.realizedPnl !== 0 ? `已实现 ${formatMoney(p.realizedPnl, { sign: true })}` : ''}
-            </td>
-          </tr>
-        ))}
+        h.platforms.map((p, i) => {
+          // 空头在这里是负数，用绝对值判断有没有仓位——写 p.quantity > 0
+          // 会让整行空头连一个数字都显示不出来
+          const open = Math.abs(p.quantity) > 0
+          const pShort = p.optionPosition === 'SHORT'
+          const pCoverage = coverageMeta(p.coverageStatus, p.optionRight)
+          return (
+            <tr
+              key={p.platformId}
+              className={`subrow${i === h.platforms.length - 1 ? ' subrow--last' : ''}`}
+            >
+              <td>
+                <span className="symbol-cell__text">
+                  <span className="symbol-cell__ticker">
+                    {p.platformName}
+                    {pCoverage && (
+                      <span className={`tag ${pCoverage.className}`} title={pCoverage.hint}>
+                        {pCoverage.label}
+                      </span>
+                    )}
+                  </span>
+                  {/* 覆盖靠的是同平台的正股和现金，跨平台不算。接口只返回整个
+                    * 仓位的总需求，没有返回不足部分的精确差额，所以不能写成“还需”。 */}
+                  {pShort && p.uncoveredQuantity > 0 && (
+                    <span className="symbol-cell__name">
+                      {p.underlyingSharesRequired > 0
+                        ? `${formatQty(p.uncoveredQuantity)} 张未覆盖；全部仓位备兑共需 ${formatQty(p.underlyingSharesRequired)} 股正股`
+                        : `${formatQty(p.uncoveredQuantity)} 张未覆盖；全部仓位全额担保共需 ${formatMoney(p.cashCollateralRequired)} 现金`}
+                    </span>
+                  )}
+                </span>
+              </td>
+              <td className="tnum">
+                {open ? (
+                  <span className="tx-cell">
+                    <span className="tx-cell__label">{pShort ? '卖出' : '买入'}</span>
+                    <span>{formatQty(Math.abs(p.quantity))} 张</span>
+                  </span>
+                ) : (
+                  '—'
+                )}
+              </td>
+              <td className="tnum">
+                {!open ? (
+                  '—'
+                ) : pShort ? (
+                  <span className="tx-cell">
+                    <span>{formatPrice(Math.abs(p.avgCost))}</span>
+                    <span className="cell-sub">共 {formatMoney(p.openingPremium)}</span>
+                  </span>
+                ) : (
+                  formatPrice(p.avgCost)
+                )}
+              </td>
+              <td />
+              <td className="tnum">
+                {!open || p.marketValue === null
+                  ? '—'
+                  : formatMoney(pShort ? Math.abs(p.marketValue) : p.marketValue)}
+              </td>
+              <td className={`tnum ${pnlClass(p.unrealizedPnl)}`}>
+                {open ? formatMoney(p.unrealizedPnl, { sign: true }) : '—'}
+              </td>
+              <td className={`tnum ${pnlClass(p.realizedPnl)}`} colSpan={2}>
+                {p.realizedPnl !== 0 ? `已实现 ${formatMoney(p.realizedPnl, { sign: true })}` : ''}
+              </td>
+            </tr>
+          )
+        })}
     </>
   )
 }
