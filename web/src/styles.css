@@ -19,13 +19,12 @@
  * 73% 的蓝色面积却不携带任何语义——同一行里 +$38.25 是蓝的（分红），
  * 右边的占比条也是蓝的（35.96%），一个色相两个不相干的含义。
  *
- * 现在蓝只剩三个落点：
+ * 现在蓝只剩两个落点：
  *   - 分红（--accent-text / --tint-accent）。总回报 = 浮动 + 已实现 + 分红，
  *     前两项归红绿，第三项归蓝，三项在颜色上自洽。分红没有涨跌方向，
  *     所以它也天然免疫「绿涨红跌」开关。
  *   - 焦点（--ring、:focus-visible 描边、.skip-link）。焦点是系统级信号，
  *     只在键盘导航时出现，不与内容争夺注意力。
- *   - 品牌标识（.topbar__logo）。它在顶栏，不落在数据区。
  *
  * 不要再往别处加蓝。要表达「可点」用 --line-hint 或 hover 态，
  * 要表达「大小」用 --bar，要表达「主操作」用 --solid。
@@ -374,23 +373,9 @@ a:focus-visible {
 }
 
 .topbar__brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-4);
   font-weight: 600;
   font-size: var(--t-base);
   white-space: nowrap;
-}
-
-.topbar__logo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  background: var(--tint-accent);
-  color: var(--accent-text);
 }
 
 /* 分段控件式导航：底色托住整组，选中项浮起来 */
@@ -2162,10 +2147,6 @@ tbody td:first-child .tx-cell {
     gap: var(--s-5);
     padding: 0 var(--s-6);
   }
-  /* 窄屏只留 logo，文字收起来给导航腾地方（logo 本身要保留） */
-  .topbar__name {
-    display: none;
-  }
   .page {
     padding: var(--s-7) var(--s-6) var(--s-10);
   }
@@ -2183,6 +2164,15 @@ tbody td:first-child .tx-cell {
   }
   .overview__market {
     font-size: 28px;
+  }
+}
+
+/* 手机竖屏：品牌整个收起来。五个导航项加主题按钮本身就要 390px，
+ * 再加「持仓管理」四个字顶栏会横向溢出。标签页标题已经写着应用名，
+ * 这里让位给导航——导航是唯一没它就用不了的东西。 */
+@media (max-width: 480px) {
+  .topbar__brand {
+    display: none;
   }
 }
 

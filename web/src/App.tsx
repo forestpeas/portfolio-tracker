@@ -1,6 +1,6 @@
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { useTheme } from './hooks/useTheme'
-import { IconMoon, IconSun, IconTrendingUp } from './components/icons'
+import { IconMoon, IconSun } from './components/icons'
 import { Analysis } from './pages/Analysis'
 import { Dashboard } from './pages/Dashboard'
 import { Funds } from './pages/Funds'
@@ -28,12 +28,7 @@ export function App() {
         跳到主要内容
       </a>
       <header className="topbar">
-        <span className="topbar__brand">
-          <span className="topbar__logo">
-            <IconTrendingUp size={15} strokeWidth={2} />
-          </span>
-          <span className="topbar__name">持仓管理</span>
-        </span>
+        <span className="topbar__brand">持仓管理</span>
         <nav className="topbar__nav">
           {NAV.map((item) => (
             <NavLink
