@@ -15,7 +15,11 @@ const {
   getDailySnapshot,
   listDailyPrices,
   listDailySnapshots,
+  listSnapshotValuationIssueRanges,
+  marketDataRetryPlan,
+  marketDataFetchStates,
   replaceMarketSplits,
+  setMarketDataFetchState,
   snapshotState,
   upsertDailyPrices,
   upsertDailySnapshot,
@@ -35,6 +39,7 @@ const {
   setHistoricalPriceProviderForTests,
   setMarketSplitProviderForTests,
 } = await import('../src/services/snapshots.ts')
+const { earliestUndiagnosedMissingSnapshot } = await import('../src/repo/daily-snapshots.ts')
 
 let platformId = 0
 let secondPlatformId = 0
@@ -96,6 +101,9 @@ function resetFixture(): void {
   db.prepare('DELETE FROM transactions').run()
   db.prepare('DELETE FROM cash_flows').run()
   db.prepare('DELETE FROM quotes').run()
+  db.prepare('DELETE FROM manual_historical_prices').run()
+  db.prepare('DELETE FROM market_data_fetch_state').run()
+  db.prepare("DELETE FROM instruments WHERE symbol <> 'AAPL'").run()
   db.prepare('UPDATE snapshot_state SET dirty_from = NULL').run()
   db.prepare('UPDATE benchmark_price_state SET retry_from = NULL, retry_to = NULL').run()
 }
@@ -672,7 +680,7 @@ test('历史子区间重建不会清除失效状态，覆盖到今天后才清�
   setMarketSplitProviderForTests(null)
 })
 
-test('历史行情临时缺失时保留失效起点，后续访问可以重新尝试', async () => {
+test('历史行情临时缺失时完成快照重建，并用独立状态等待重试', async () => {
   resetFixture()
   const past = dateFromToday(-2)
   const yesterday = dateFromToday(-1)
@@ -686,7 +694,96 @@ test('历史行情临时缺失时保留失效起点，后续访问可以重新�
   await rebuildSnapshots({ from: past, to: today })
 
   assert.equal(getDailySnapshot(yesterday)?.hasMissingPrice, true)
-  assert.equal(snapshotState().dirtyFrom, past)
+  assert.equal(snapshotState().dirtyFrom, null)
+  const state = marketDataFetchStates('HISTORICAL_PRICE', ['AAPL']).get('AAPL')
+  assert.equal(state?.status, 'PENDING_RETRY')
+  assert.ok(Date.parse(state?.nextRetryAt ?? '') > Date.now())
+  setHistoricalPriceProviderForTests(null)
+  setMarketSplitProviderForTests(null)
+})
+
+test('行情重试只保留仍与实际持仓区间相交的失败', () => {
+  resetFixture()
+  const past = dateFromToday(-2)
+  const today = dateFromToday(0)
+  setMarketDataFetchState({
+    kind: 'HISTORICAL_PRICE',
+    symbol: 'AAPL',
+    requestedFrom: past,
+    requestedTo: today,
+    status: 'PENDING_RETRY',
+    provider: 'nasdaq',
+    lastError: 'temporary',
+    retryCount: 1,
+    nextRetryAt: new Date(Date.now() + 60_000).toISOString(),
+  })
+
+  const required = new Map([['AAPL', [{ from: past, to: today }]]])
+  const plan = marketDataRetryPlan(['PENDING_RETRY'], today, required)
+  assert.equal(plan?.from, past)
+  assert.ok(Date.parse(plan?.retryAt ?? '') > Date.now())
+
+  assert.equal(marketDataRetryPlan(['PENDING_RETRY'], today, new Map()), null)
+  assert.equal(
+    marketDataRetryPlan(
+      ['PENDING_RETRY'],
+      today,
+      new Map([['AAPL', [{ from: dateFromToday(1), to: dateFromToday(2) }]]]),
+    ),
+    null,
+  )
+})
+
+test('到达 next_retry_at 后会自动唤醒历史行情重建', async () => {
+  resetFixture()
+  const past = dateFromToday(-2)
+  const yesterday = dateFromToday(-1)
+  const today = dateFromToday(0)
+  insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: past, note: null })
+  insertTransaction({ ...txInput(past), fee: 0 })
+  seedFreshQuotes(['AAPL', 'SPY', 'QQQ'])
+  setMarketSplitProviderForTests(async (symbol, from, to) => splitHistory(symbol, from, to))
+  setHistoricalPriceProviderForTests(async (symbol, _assetClass, from, to) =>
+    [from, to].filter((date, index, dates) => dates.indexOf(date) === index).map((date) => ({
+      symbol,
+      date,
+      close: 100,
+      source: 'test',
+      priceBasis: 'SPLIT_ADJUSTED' as const,
+      adjustedThrough: today,
+    })))
+  await rebuildSnapshots({ from: past, to: today })
+
+  let retried = false
+  setHistoricalPriceProviderForTests(async (symbol, _assetClass, from, to) => {
+    if (symbol === 'AAPL' && from === past && to === yesterday) retried = true
+    return [from, to].filter((date, index, dates) => dates.indexOf(date) === index).map((date) => ({
+      symbol,
+      date,
+      close: 101,
+      source: 'test-retry',
+      priceBasis: 'SPLIT_ADJUSTED' as const,
+      adjustedThrough: today,
+    }))
+  })
+  setMarketDataFetchState({
+    kind: 'HISTORICAL_PRICE',
+    symbol: 'AAPL',
+    requestedFrom: past,
+    requestedTo: yesterday,
+    status: 'PENDING_RETRY',
+    provider: 'nasdaq',
+    lastError: 'temporary',
+    retryCount: 1,
+    nextRetryAt: new Date(Date.now() + 25).toISOString(),
+  })
+
+  queueTodaySnapshot()
+  await new Promise((resolve) => setTimeout(resolve, 75))
+  await drainSnapshotJobs()
+
+  assert.equal(retried, true)
+  assert.equal(marketDataFetchStates('HISTORICAL_PRICE', ['AAPL']).get('AAPL')?.status, 'VERIFIED')
   setHistoricalPriceProviderForTests(null)
   setMarketSplitProviderForTests(null)
 })
@@ -748,7 +845,10 @@ test('窄范围重建从最早业务日起验证拆股，但只抓本轮价格�
 
   await rebuildSnapshots({ from: rebuildFrom, to: today })
 
-  assert.equal(snapshotState().dirtyFrom, rebuildFrom)
+  assert.equal(snapshotState().dirtyFrom, null)
+  const splitState = marketDataFetchStates('SPLIT_COVERAGE', ['AAPL']).get('AAPL')
+  assert.equal(splitState?.status, 'PENDING_RETRY')
+  assert.ok(Date.parse(splitState?.nextRetryAt ?? '') > Date.now())
   setHistoricalPriceProviderForTests(null)
   setMarketSplitProviderForTests(null)
 })
@@ -1113,7 +1213,7 @@ test('用户已录拆股会阻止拆股前 RAW 价格沿用到生效日', async 
   setMarketSplitProviderForTests(null)
 })
 
-test('期权历史估值不受支持时保留缺口但不持续触发重建', async () => {
+test('期权历史估值会调用合约级 provider，空结果保留缺口但不持续触发重建', async () => {
   resetFixture()
   const past = dateFromToday(-2)
   const today = dateFromToday(0)
@@ -1145,10 +1245,252 @@ test('期权历史估值不受支持时保留缺口但不持续触发重建', as
 
   await rebuildSnapshots({ from: past, to: today })
 
-  assert.equal(optionHistoryCalls, 0)
+  assert.equal(optionHistoryCalls, 1)
   assert.equal(getDailySnapshot(past)?.hasMissingPrice, true)
   assert.equal(snapshotState().dirtyFrom, null)
   setHistoricalPriceProviderForTests(null)
+})
+
+test('期权历史行情只抓实际持仓区间，平仓后不再要求价格', async () => {
+  resetFixture()
+  const option = 'AAPL  260829C00100000'
+  db.prepare(
+    `INSERT INTO instruments
+       (symbol, name, exchange, currency, updated_at, asset_class, multiplier,
+        underlying_symbol, expiry, strike, option_right)
+     VALUES (?, 'AAPL Call', 'OPRA', 'USD', 'x', 'OPTION', 100,
+             'AAPL', '2026-08-29', 100, 'CALL')`,
+  ).run(option)
+  insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: '2026-01-01', note: null })
+  insertTransaction({
+    platformId, symbol: option, type: 'BUY_TO_OPEN', tradeDate: '2026-01-02',
+    quantity: 1, price: 2, fee: 0, note: null,
+  })
+  insertTransaction({
+    platformId, symbol: option, type: 'SELL_TO_CLOSE', tradeDate: '2026-01-04',
+    quantity: 1, price: 3, fee: 0, note: null,
+  })
+  const calls: { symbol: string; from: string; to: string }[] = []
+  setHistoricalPriceProviderForTests(async (symbol, _assetClass, from, to) => {
+    if (symbol === option) calls.push({ symbol, from, to })
+    return symbol === option ? [{
+      symbol,
+      date: '2026-01-02',
+      close: 2.5,
+      source: 'test-option-close',
+      priceBasis: 'RAW',
+      adjustedThrough: null,
+    }] : []
+  })
+  setMarketSplitProviderForTests(async (symbol, from, to) => splitHistory(symbol, from, to))
+
+  await rebuildSnapshots({ from: '2026-01-01', to: '2026-01-08' })
+
+  assert.deepEqual(calls, [{ symbol: option, from: '2026-01-02', to: '2026-01-03' }])
+  assert.equal(getDailySnapshot('2026-01-03')?.hasMissingPrice, false)
+  assert.equal(getDailySnapshot('2026-01-05')?.hasMissingPrice, false)
+  setHistoricalPriceProviderForTests(null)
+  setMarketSplitProviderForTests(null)
+})
+
+test('重建起点恰好是平仓日时不再抓已经结束的期权行情', async () => {
+  resetFixture()
+  const option = 'AAPL  260829C00100000'
+  insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: '2026-01-01', note: null })
+  insertTransaction({
+    platformId, symbol: option, type: 'BUY_TO_OPEN', tradeDate: '2026-01-02',
+    quantity: 1, price: 2, fee: 0, note: null,
+  })
+  insertTransaction({
+    platformId, symbol: option, type: 'SELL_TO_CLOSE', tradeDate: '2026-01-04',
+    quantity: 1, price: 3, fee: 0, note: null,
+  })
+  const optionCalls: string[] = []
+  setHistoricalPriceProviderForTests(async (symbol) => {
+    if (symbol === option) optionCalls.push(symbol)
+    return []
+  })
+  setMarketSplitProviderForTests(async (symbol, from, to) => splitHistory(symbol, from, to))
+
+  await rebuildSnapshots({ from: '2026-01-04', to: '2026-01-08' })
+
+  assert.deepEqual(optionCalls, [])
+  assert.equal(getDailySnapshot('2026-01-04')?.hasMissingPrice, false)
+  setHistoricalPriceProviderForTests(null)
+  setMarketSplitProviderForTests(null)
+})
+
+test('到期、行权和指派当日结束期权持仓，不再要求终结日行情', async () => {
+  for (const scenario of [
+    { symbol: 'AAPL  260829C00100000', open: 'BUY_TO_OPEN', terminal: 'EXPIRE' },
+    { symbol: 'AAPL  260829C00110000', open: 'BUY_TO_OPEN', terminal: 'EXERCISE' },
+    { symbol: 'AAPL  260829P00100000', open: 'SELL_TO_OPEN', terminal: 'ASSIGN' },
+  ] as const) {
+    resetFixture()
+    insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: '2026-01-01', note: null })
+    insertTransaction({
+      platformId, symbol: scenario.symbol, type: scenario.open, tradeDate: '2026-01-02',
+      quantity: 1, price: 2, fee: 0, note: null,
+    })
+    insertTransaction({
+      platformId, symbol: scenario.symbol, type: scenario.terminal, tradeDate: '2026-01-04',
+      quantity: 1, price: 0, fee: 0, note: null,
+    })
+    const calls: { from: string; to: string }[] = []
+    setHistoricalPriceProviderForTests(async (symbol, _assetClass, from, to) => {
+      if (symbol === scenario.symbol) calls.push({ from, to })
+      return []
+    })
+    setMarketSplitProviderForTests(async (symbol, from, to) => splitHistory(symbol, from, to))
+
+    await rebuildSnapshots({ from: '2026-01-01', to: '2026-01-08' })
+
+    assert.deepEqual(calls, [{ from: '2026-01-02', to: '2026-01-03' }])
+    assert.equal(getDailySnapshot('2026-01-04')?.hasMissingPrice, false)
+  }
+  setHistoricalPriceProviderForTests(null)
+  setMarketSplitProviderForTests(null)
+})
+
+test('同一合约后段抓取成功不会覆盖前段持仓区间的失败状态', async () => {
+  resetFixture()
+  const option = 'AAPL  260829C00100000'
+  insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: '2026-01-01', note: null })
+  for (const [type, tradeDate] of [
+    ['BUY_TO_OPEN', '2026-01-02'],
+    ['SELL_TO_CLOSE', '2026-01-04'],
+    ['BUY_TO_OPEN', '2026-01-07'],
+    ['SELL_TO_CLOSE', '2026-01-09'],
+  ] as const) {
+    insertTransaction({
+      platformId, symbol: option, type, tradeDate, quantity: 1, price: 2, fee: 0, note: null,
+    })
+  }
+  setHistoricalPriceProviderForTests(async (symbol, _assetClass, from, to) => {
+    if (symbol !== option) return []
+    if (from === '2026-01-02') throw new Error('temporary first span failure')
+    return [{
+      symbol, date: from, close: 2.5, source: 'test-option-close',
+      priceBasis: 'RAW', adjustedThrough: null,
+    }]
+  })
+  setMarketSplitProviderForTests(async (symbol, from, to) => splitHistory(symbol, from, to))
+
+  await rebuildSnapshots({ from: '2026-01-01', to: '2026-01-10' })
+
+  const state = marketDataFetchStates('HISTORICAL_PRICE', [option]).get(option)
+  assert.equal(state?.status, 'PENDING_RETRY')
+  assert.equal(state?.requestedFrom, '2026-01-02')
+  assert.match(state?.lastError ?? '', /first span failure/)
+  setHistoricalPriceProviderForTests(null)
+  setMarketSplitProviderForTests(null)
+})
+
+test('按合约日期补录的历史价可生成可靠期权快照并触发后续失效', () => {
+  resetFixture()
+  const option = 'AAPL  260829C00100000'
+  db.prepare(
+    `INSERT INTO instruments
+       (symbol, name, exchange, currency, updated_at, asset_class, multiplier,
+        underlying_symbol, expiry, strike, option_right)
+     VALUES (?, 'AAPL Call', 'OPRA', 'USD', 'x', 'OPTION', 100,
+             'AAPL', '2026-08-29', 100, 'CALL')`,
+  ).run(option)
+  insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: '2026-01-01', note: null })
+  insertTransaction({
+    platformId, symbol: option, type: 'BUY_TO_OPEN', tradeDate: '2026-01-02',
+    quantity: 1, price: 2, fee: 0, note: null,
+  })
+  db.prepare(
+    `INSERT INTO manual_historical_prices
+       (symbol, date, close, note, created_at, updated_at)
+     VALUES (?, '2026-01-02', 2.5, 'broker statement', 'x', 'x')`,
+  ).run(option)
+  db.prepare('UPDATE snapshot_state SET dirty_from = NULL').run()
+
+  const snapshot = rebuildSnapshotFromCachedPrices('2026-01-02')
+
+  assert.equal(snapshot.hasMissingPrice, false)
+  close(snapshot.marketValue, 250)
+  db.prepare(
+    `UPDATE manual_historical_prices SET close = 3, updated_at = 'y'
+     WHERE symbol = ? AND date = '2026-01-02'`,
+  ).run(option)
+  assert.equal(snapshotState().dirtyFrom, '2026-01-02')
+  assert.equal(getDailySnapshot('2026-01-02'), null)
+})
+
+test('当前手动价缓存不能冒充历史收盘价，必须按合约和日期补录', () => {
+  resetFixture()
+  const option = 'AAPL  260829C00100000'
+  insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: '2026-01-01', note: null })
+  insertTransaction({
+    platformId, symbol: option, type: 'BUY_TO_OPEN', tradeDate: '2026-01-02',
+    quantity: 1, price: 2, fee: 0, note: null,
+  })
+  upsertDailyPrices([{
+    symbol: option,
+    date: '2026-01-02',
+    close: 9.99,
+    source: 'manual',
+    priceBasis: 'RAW',
+    adjustedThrough: null,
+  }])
+
+  const snapshot = rebuildSnapshotFromCachedPrices('2026-01-02')
+
+  assert.equal(snapshot.hasMissingPrice, true)
+  assert.equal(snapshot.marketValue, 0)
+  assert.equal(listSnapshotValuationIssueRanges('2026-01-02', '2026-01-02')[0]?.reason,
+    'OPTION_HISTORY_UNAVAILABLE')
+})
+
+test('缺行情诊断按连续日期聚合并区分期权原因', () => {
+  resetFixture()
+  const option = 'AAPL  260829C00100000'
+  db.prepare(
+    `INSERT INTO instruments
+       (symbol, name, exchange, currency, updated_at, asset_class, multiplier,
+        underlying_symbol, expiry, strike, option_right)
+     VALUES (?, 'AAPL Call', 'OPRA', 'USD', 'x', 'OPTION', 100,
+             'AAPL', '2026-08-29', 100, 'CALL')`,
+  ).run(option)
+  insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: '2026-01-01', note: null })
+  insertTransaction({
+    platformId, symbol: option, type: 'BUY_TO_OPEN', tradeDate: '2026-01-02',
+    quantity: 1, price: 2, fee: 0, note: null,
+  })
+
+  rebuildSnapshotFromCachedPrices('2026-01-02')
+  rebuildSnapshotFromCachedPrices('2026-01-03')
+
+  assert.deepEqual(listSnapshotValuationIssueRanges('2026-01-01', '2026-01-04'), [{
+    symbol: option,
+    assetClass: 'OPTION',
+    reason: 'OPTION_HISTORY_UNAVAILABLE',
+    from: '2026-01-02',
+    to: '2026-01-03',
+    detail: `${option} 缓存中没有真实的历史期权收盘价`,
+    action: '请配置历史期权行情 provider，或按合约和日期补录真实收盘价',
+    retryable: false,
+  }])
+})
+
+test('升级前只有缺价布尔标记的快照会被识别为待补诊断', () => {
+  resetFixture()
+  seedSnapshot('2026-01-02', 0, { hasMissingPrice: true })
+  seedSnapshot('2026-01-03', 0, { hasMissingPrice: true })
+  db.prepare(
+    `INSERT INTO snapshot_valuation_issues (
+       date, symbol, asset_class, reason, detail, action, retryable
+     ) VALUES ('2026-01-03', 'AAPL', 'STOCK', 'PRICE_NOT_FOUND',
+               'AAPL 缺少历史收盘价', '请刷新历史行情', 0)`,
+  ).run()
+
+  assert.equal(
+    earliestUndiagnosedMissingSnapshot('2026-01-01', '2026-01-04'),
+    '2026-01-02',
+  )
 })
 
 test('指定展示起点只裁剪返回明细，区间收益仍按完整历史的标准边界计算', () => {
@@ -1258,7 +1600,10 @@ test('今日行情 stale 时不沿用昨日价格冒充可靠快照', async () =
   try {
     await rebuildSnapshots({ from: today, to: today })
     assert.equal(getDailySnapshot(today)?.hasMissingPrice, true)
-    assert.equal(snapshotState().dirtyFrom, today)
+    assert.equal(snapshotState().dirtyFrom, null)
+    const state = marketDataFetchStates('HISTORICAL_PRICE', ['AAPL']).get('AAPL')
+    assert.equal(state?.status, 'PENDING_RETRY')
+    assert.ok(Date.parse(state?.nextRetryAt ?? '') > Date.now())
   } finally {
     globalThis.fetch = originalFetch
   }

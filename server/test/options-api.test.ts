@@ -135,6 +135,46 @@ test('OCC 代码通过 URL 路径和查询参数往返，手动价驱动 100 倍
   assert.equal(portfolio.body.quotesUpdatedAt, manual.body.manualSetAt)
 })
 
+test('可按 OCC 合约和日期增删查手工历史收盘价', async () => {
+  upsertInstrument({
+    symbol: OPTION_SYMBOL,
+    assetClass: 'OPTION',
+    multiplier: 100,
+    underlyingSymbol: 'AAPL',
+    expiry: '2026-01-16',
+    strike: 150,
+    optionRight: 'CALL',
+  })
+  const written = await json(`/api/quotes/${encodedOption}/history/2026-01-05/manual`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ price: 6.25, note: 'broker statement' }),
+  })
+  assert.equal(written.status, 200)
+  assert.equal(written.body.symbol, OPTION_SYMBOL)
+  assert.equal(written.body.date, '2026-01-05')
+  assert.equal(written.body.close, 6.25)
+  assert.equal(written.body.note, 'broker statement')
+
+  const zero = await json(`/api/quotes/${encodedOption}/history/2026-01-06/manual`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ price: 0 }),
+  })
+  assert.equal(zero.status, 400)
+
+  const listed = await json(`/api/quotes/${encodedOption}/history/manual?from=2026-01-05&to=2026-01-05`)
+  assert.equal(listed.status, 200)
+  assert.equal(listed.body.items.length, 1)
+  assert.equal(listed.body.items[0].close, 6.25)
+
+  const deleted = await fetch(
+    `${baseUrl}/api/quotes/${encodedOption}/history/2026-01-05/manual`,
+    { method: 'DELETE' },
+  )
+  assert.equal(deleted.status, 204)
+})
+
 test('期权终结事件拒绝错误标的、非零价格费用和超量数量', async () => {
   const stock = await createTransaction({ symbol: 'MSFT', type: 'EXPIRE', price: 0, fee: 0 })
   assert.equal(stock.status, 422)

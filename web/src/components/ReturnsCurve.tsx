@@ -8,6 +8,7 @@
 import { ReturnsChart, type ChartSeries } from './ReturnsChart'
 import type { BenchmarkSymbol, SnapshotSeries } from '../types'
 import { formatPct } from '../utils/format'
+import { CASH_GAP_ACTION, gapCause } from '../utils/valuation'
 
 /** 基准之间只靠线型区分，不靠色相 */
 const BENCHMARK_DASH: Record<BenchmarkSymbol, string> = {
@@ -66,7 +67,15 @@ function curveIssue(data: SnapshotSeries): string | null {
     return '这段区间还没有净值快照。快照从第一笔业务记录当天开始积累，换一个更晚的区间试试。'
   }
   if (coverage.reliableFrom === null) {
-    return '区间内每一天的快照都缺现金来源或缺行情，净值本身不可信，因此不画曲线。补齐入金记录或手动填入缺失的行情后即可重算。'
+    // 说清缺的到底是哪一样。以前这里一律写「缺现金来源或缺行情，请补入金或手动填价」，
+    // 现金账本齐全的用户照着去补入金，补不出任何东西——而真正卡住的行情一个字没提。
+    const cause = gapCause(data.items)
+    const fix = cause.cash && cause.price
+      ? `${CASH_GAP_ACTION}；缺行情的部分见下方「估值问题」，那里逐个标的说了各自该怎么办。`
+      : cause.cash
+        ? `${CASH_GAP_ACTION}，补齐后重算快照即可。`
+        : '下方「估值问题」逐个标的列出了缺哪段行情、能不能自动恢复、要不要手工补录。'
+    return `区间内每一天的快照都${cause.text}，净值本身不可信，因此不画曲线。${fix}`
   }
   return '快照序列中间有跨多天的缺口，而缺口里发生过入金或出金——仅凭两端的净值无法判断资金进场前后的表现，强行连线会把入金画成收益。点「重算快照」补齐中间的日子。'
 }
@@ -116,7 +125,14 @@ export function curveNotes(data: SnapshotSeries): string[] {
   if (data.coverage.gaps.length > 0) {
     const shown = data.coverage.gaps.slice(0, 3).join('、')
     const more = data.coverage.gaps.length > 3 ? ` 等 ${data.coverage.gaps.length} 天` : ''
-    notes.push(`${shown}${more}的快照缺现金来源或缺行情，这些天不参与曲线与收益计算。`)
+    // 缺现金和缺行情要分开说：这两样的处理方式毫无关系，合并成一句
+    // 「缺现金来源或缺行情」等于让用户自己去猜是哪一种。
+    const cause = gapCause(data.items)
+    notes.push(`${shown}${more}的快照${cause.text}，这些天不参与曲线与收益计算。`)
+    if (cause.cash) notes.push(`缺现金来源的那几天：${CASH_GAP_ACTION}。`)
+    if (cause.price && data.valuationIssues.length > 0) {
+      notes.push('缺行情的那几天：下方「估值问题」逐个标的说明了原因与该做的事。')
+    }
   }
   if (data.coverage.dirtyFrom !== null) {
     notes.push(

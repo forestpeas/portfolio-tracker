@@ -20,6 +20,9 @@ const {
   MarketSplitProtocolError,
   parseCompanySearchResult,
   parseMarketSplitPage,
+  parseMassiveSplitHistory,
+  parseMassiveTickerDetails,
+  parseYahooSplitChart,
 } = await import('../src/services/market-splits.ts')
 
 before(() => migrate())
@@ -211,4 +214,74 @@ test('扩大覆盖时按新旧范围并集抓取并原子替换完整事件集',
     coveredTo: '2026-01-01',
     source: 'new',
   })
+})
+
+test('公司行动备用源可为 ETF 和未收录股票验证空拆股区间', () => {
+  for (const symbol of ['SGOV', 'GOOGL']) {
+    assert.deepEqual(parseYahooSplitChart(symbol, {
+      chart: {
+        error: null,
+        result: [{
+          meta: { symbol },
+          timestamp: [
+            Date.parse('2025-12-09T00:00:00Z') / 1000,
+            Date.parse('2026-07-30T00:00:00Z') / 1000,
+          ],
+          events: {},
+        }],
+      },
+    }, '2025-12-09', '2026-07-30'), {
+      symbol,
+      splits: [],
+      coveredFrom: '2025-12-09',
+      coveredTo: '2026-07-30',
+      source: 'yahoo-chart',
+    })
+  }
+})
+
+test('公司行动备用源校验标的、交易日序列和拆股协议', () => {
+  assert.throws(() => parseYahooSplitChart('SGOV', {
+    chart: { error: null, result: [{ meta: { symbol: 'SPY' }, timestamp: [], events: {} }] },
+  }, '2025-12-09', '2026-07-30'), /错误标的/)
+  assert.throws(() => parseYahooSplitChart('SGOV', {
+    chart: { error: null, result: [{ meta: { symbol: 'SGOV' }, events: {} }] },
+  }, '2025-12-09', '2026-07-30'), /交易日序列/)
+  assert.throws(() => parseYahooSplitChart('SGOV', {
+    chart: {
+      error: null,
+      result: [{
+        meta: { symbol: 'SGOV' },
+        timestamp: [Date.parse('2025-12-09T00:00:00Z') / 1000],
+        events: {},
+      }],
+    },
+  }, '2025-12-09', '2026-07-30'), /未完整覆盖/)
+})
+
+test('合约行情 provider 的公司行动端点可验证空区间并解析拆股比例', () => {
+  assert.doesNotThrow(() => parseMassiveTickerDetails('GOOGL', {
+    status: 'OK', results: { ticker: 'GOOGL', market: 'stocks' },
+  }))
+  assert.throws(() => parseMassiveTickerDetails('GOOGL', {
+    status: 'OK', results: { ticker: 'GOOG', market: 'stocks' },
+  }), /错误标的/)
+  assert.deepEqual(parseMassiveSplitHistory('GOOGL', {
+    status: 'OK',
+    results: [{
+      ticker: 'GOOGL',
+      execution_date: '2022-07-18',
+      split_from: 1,
+      split_to: 20,
+    }],
+  }, '2020-01-01', '2026-07-30'), {
+    symbol: 'GOOGL',
+    splits: [{ date: '2022-07-18', ratio: 20, source: 'massive' }],
+    coveredFrom: '2020-01-01',
+    coveredTo: '2026-07-30',
+    source: 'massive',
+  })
+  assert.deepEqual(parseMassiveSplitHistory('SGOV', {
+    status: 'OK', results: [],
+  }, '2025-12-09', '2026-07-30').splits, [])
 })

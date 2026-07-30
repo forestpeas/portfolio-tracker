@@ -55,7 +55,11 @@ const child = spawn(
     '-n', 'server,web',
     '-c', 'cyan,magenta',
     '--kill-others',
-    'tsx watch --clear-screen=false server/src/index.ts',
+    // tsx 自带的 watch 在 Windows 上经 concurrently 的 cmd 管道启动时，偶尔会把
+    // 真正的入口子进程停在 preflight 阶段：进程存在，但一行应用代码都没执行，
+    // 5174 也不会监听。交给 Node 22 自带的监视器，只让 tsx 负责加载 TypeScript，
+    // 可以避开这层嵌套 watch，同时保留服务端热重载。
+    'node --watch --import tsx server/src/index.ts',
     'vite web',
   ],
   { cwd: root, stdio: 'inherit', detached: !isWin, env: withLocalBin() },

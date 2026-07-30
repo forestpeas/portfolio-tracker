@@ -189,6 +189,11 @@ export function Dashboard() {
   )
   const nakedCallCount = nakedShort.filter((h) => h.optionRight === 'CALL').length
   const nakedPutCount = nakedShort.filter((h) => h.optionRight === 'PUT').length
+  // 缺价的到底是哪几只，直接点名。「部分标的取不到行情」逼着用户自己扫一遍表
+  // 找哪一行的现价是空的——这个信息我们手上就有。
+  const missingPriceSymbols = (data?.holdings ?? [])
+    .filter((h) => !isClosedHolding(h) && h.price === null)
+    .map((h) => displaySymbol(h))
   // 多空各几个摆在标题旁：卖出的合约是负债不是资产，一个合并的总数会让人
   // 以为这一整块都是自己买来的东西。全是多头时不啰嗦，只报总数。
   // 按 optionPosition 分而不是按张数正负分：已了结的合约那一项是 null，
@@ -253,7 +258,15 @@ export function Dashboard() {
         <div className="alert alert--warn">
           <IconAlertTriangle size={15} className="alert__icon" />
           <div className="alert__text">
-            部分标的暂时取不到行情，下方总额未包含它们。可以点击该行的现价手动填入。
+            {missingPriceSymbols.length > 0
+              ? `${missingPriceSymbols.join('、')} 取不到现价，下方总额未包含它们。`
+              : '部分标的取不到现价，下方总额未包含它们。'}
+            点击该行的现价可以手动填入。
+            {/* 这里说的是「现在值多少」用的现价，跟收益曲线缺的历史收盘价是两回事：
+              * 手动现价只影响此刻的市值，不会补上过去某天的净值快照。
+              * 不指路的话，用户在这儿填完一个价，会以为分析页的曲线也该跟着补齐。 */}
+            历史某几天的净值缺价是另一回事，去<Link to="/analysis" className="alert__link">分析</Link>
+            页的「估值问题」看。
           </div>
         </div>
       )}

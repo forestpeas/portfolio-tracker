@@ -3,6 +3,7 @@ import type {
   CashFlow,
   CashFlowType,
   FundsOverview,
+  ManualHistoricalPrice,
   Platform,
   PortfolioResponse,
   SnapshotRebuildResult,
@@ -179,6 +180,28 @@ export const api = {
     }),
   clearManualPrice: (symbol: string) =>
     request<void>(`/quotes/${encodeURIComponent(symbol)}/manual`, { method: 'DELETE' }),
+
+  // 历史价：按「标的 + 日期」补录，与上面的手动现价是两回事。
+  // 手动现价只影响当前市值，历史价影响那一天的净值快照，改动后快照要重建。
+  listManualHistoricalPrices: (symbol: string, range: { from?: string; to?: string } = {}) => {
+    const qs = new URLSearchParams()
+    for (const [k, v] of Object.entries(range)) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
+    }
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<{ items: ManualHistoricalPrice[] }>(
+      `/quotes/${encodeURIComponent(symbol)}/history/manual${suffix}`,
+    ).then((r) => r.items)
+  },
+  setManualHistoricalPrice: (symbol: string, date: string, price: number, note?: string | null) =>
+    request<ManualHistoricalPrice>(
+      `/quotes/${encodeURIComponent(symbol)}/history/${date}/manual`,
+      { method: 'PUT', body: body(note ? { price, note } : { price }) },
+    ),
+  deleteManualHistoricalPrice: (symbol: string, date: string) =>
+    request<void>(`/quotes/${encodeURIComponent(symbol)}/history/${date}/manual`, {
+      method: 'DELETE',
+    }),
 
   searchSymbols: (q: string) =>
     request<{ items: SymbolSearchResult[] }>(`/symbols/search?q=${encodeURIComponent(q)}`).then(

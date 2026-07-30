@@ -10,6 +10,7 @@ import { EmptyState } from '../components/EmptyState'
 import { ErrorAlert } from '../components/ErrorAlert'
 import { IconAlertTriangle, IconRefresh } from '../components/icons'
 import { ReturnsCurve, curveNotes } from '../components/ReturnsCurve'
+import { ValuationIssues } from '../components/ValuationIssues'
 import { useSnapshots } from '../hooks/useSnapshots'
 import type { RangeKey, SnapshotSeries } from '../types'
 import { formatPct, pnlClass, shiftDays, todayLocal } from '../utils/format'
@@ -59,7 +60,9 @@ export function Analysis() {
     return days === null || days === undefined ? undefined : shiftDays(todayLocal(), -days)
   }, [span])
 
-  const { data, loading, error, setError, building, rebuilding, rebuild } = useSnapshots({ from })
+  const { data, loading, error, setError, building, rebuilding, rebuild, reload } = useSnapshots({
+    from,
+  })
   const pending = loading && !data
   const notes = data ? curveNotes(data) : []
   const twrMissing = data?.twr.unavailable ? TWR_MISSING[data.twr.unavailable] : null
@@ -123,6 +126,18 @@ export function Analysis() {
               </div>
               <ReturnsCurve data={data} loading={pending} height={300} />
             </section>
+
+            {/* 紧挨着曲线放，不放右边那一列：这些条目解释的正是上面那张图为什么缺一段，
+              * 隔开之后读者得自己把两处对应起来。而且每条都带解释文字和操作按钮，
+              * 288px 的侧栏里会挤成一列断行。 */}
+            {data && (
+              <ValuationIssues
+                data={data}
+                onRebuild={rebuild}
+                rebuilding={rebuilding}
+                onChanged={reload}
+              />
+            )}
 
             <section className="card" aria-label="区间收益">
               <h2 className="card__title">区间收益</h2>

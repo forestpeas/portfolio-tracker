@@ -58,6 +58,12 @@ npm start
 
 - `PORT` —— 后端端口，默认 `5174`
 - `PORTFOLIO_DB` —— 数据文件路径，默认 `<仓库根目录>/data/portfolio.db`
+- `MASSIVE_API_KEY` —— Massive 的 API key，用于合约级历史期权日线，以及主公司行动源未收录股票或 ETF 时的拆股覆盖验证
+- `POLYGON_API_KEY` —— `MASSIVE_API_KEY` 的兼容旧名称；两者同时存在时优先使用前者
+
+开发环境可以复制 `.env.example` 为仓库根目录的 `.env`，填入 `MASSIVE_API_KEY` 后重启后端。`.env` 已被 Git 忽略；操作系统中已有的同名环境变量优先，不会被文件覆盖。
+
+没有配置 Massive 凭据时，系统不会用成交成本、当前价、内在价值或 0 估算历史期权价格。缺口会通过快照估值诊断返回，也可以用“合约 + 日期”的手工历史价 API 补录可追溯的真实收盘价。补配凭据后可调用 `POST /api/snapshots/rebuild` 重新抓取历史估值。
 
 ---
 

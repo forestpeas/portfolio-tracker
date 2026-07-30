@@ -1,4 +1,6 @@
+import { parseOccSymbol } from '../domain/options.js'
 import type { AssetClass } from '../domain/types.js'
+import { MassiveRateLimitError, massiveFetch } from './massive-client.js'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36'
@@ -10,8 +12,27 @@ export interface HistoricalPrice {
   date: string
   close: number
   source: string
-  priceBasis: 'SPLIT_ADJUSTED'
-  adjustedThrough: string
+  priceBasis: 'RAW' | 'SPLIT_ADJUSTED'
+  adjustedThrough: string | null
+}
+
+export class HistoricalPriceNotFoundError extends Error {}
+export class HistoricalPriceUnavailableError extends Error {}
+export class HistoricalPriceProtocolError extends Error {}
+
+interface MassiveAggregateResponse {
+  adjusted?: unknown
+  resultsCount?: unknown
+  status?: unknown
+  ticker?: unknown
+  results?: unknown
+  error?: unknown
+  message?: unknown
+}
+
+interface MassiveAggregate {
+  c?: unknown
+  t?: unknown
 }
 
 interface NasdaqHistoricalRow {
@@ -84,6 +105,128 @@ function yearsBefore(date: string, years: number): string {
 
 function currentDateUtc(): string {
   return new Date().toISOString().slice(0, 10)
+}
+
+export function massiveOptionTicker(symbol: string): string {
+  const contract = parseOccSymbol(symbol)
+  if (contract === null) throw new HistoricalPriceProtocolError(`${symbol} 不是规范 OCC 合约代码`)
+  return `O:${symbol.replaceAll(' ', '')}`
+}
+
+export function parseMassiveOptionAggregates(
+  symbol: string,
+  payload: MassiveAggregateResponse,
+  from: string,
+  to: string,
+): HistoricalPrice[] {
+  const ticker = massiveOptionTicker(symbol)
+  if (payload.ticker !== ticker) {
+    throw new HistoricalPriceProtocolError(`期权历史行情返回了错误合约 ${String(payload.ticker)}`)
+  }
+  if (payload.adjusted !== false) {
+    throw new HistoricalPriceProtocolError('期权历史行情没有确认使用未复权口径')
+  }
+  if (payload.status !== 'OK' && payload.status !== 'DELAYED') {
+    throw new HistoricalPriceProtocolError(`期权历史行情状态异常：${String(payload.status)}`)
+  }
+  if (!Array.isArray(payload.results)) {
+    if (payload.resultsCount === 0) return []
+    throw new HistoricalPriceProtocolError('期权历史行情响应缺少日线数组')
+  }
+  if (typeof payload.resultsCount === 'number' &&
+      (!Number.isInteger(payload.resultsCount) || payload.resultsCount !== payload.results.length)) {
+    throw new HistoricalPriceProtocolError('期权历史行情记录数与日线数组不一致')
+  }
+  const byDate = new Map<string, HistoricalPrice>()
+  for (const raw of payload.results) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new HistoricalPriceProtocolError('期权历史行情包含无效记录')
+    }
+    const row = raw as MassiveAggregate
+    if (typeof row.c !== 'number' || !Number.isFinite(row.c) || row.c < 0 ||
+        typeof row.t !== 'number' || !Number.isFinite(row.t)) {
+      throw new HistoricalPriceProtocolError('期权历史行情包含无效收盘价或时间')
+    }
+    const timestamp = new Date(row.t)
+    if (Number.isNaN(timestamp.getTime())) {
+      throw new HistoricalPriceProtocolError('期权历史行情包含无效时间')
+    }
+    const date = timestamp.toISOString().slice(0, 10)
+    if (date < from || date > to) continue
+    byDate.set(date, {
+      symbol,
+      date,
+      close: row.c,
+      source: 'massive',
+      priceBasis: 'RAW',
+      adjustedThrough: null,
+    })
+  }
+  if (payload.results.length > 0 && byDate.size === 0) {
+    throw new HistoricalPriceProtocolError('期权历史行情记录全部落在请求范围外')
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
+}
+
+async function fetchOptionHistoricalPrices(
+  symbol: string,
+  from: string,
+  to: string,
+): Promise<HistoricalPrice[]> {
+  const apiKey = process.env.MASSIVE_API_KEY ?? process.env.POLYGON_API_KEY
+  if (!apiKey) {
+    throw new HistoricalPriceUnavailableError(
+      '未配置 MASSIVE_API_KEY，无法抓取真实的历史期权收盘价',
+    )
+  }
+  const ticker = massiveOptionTicker(symbol)
+  const url = new URL(
+    `https://api.massive.com/v2/aggs/ticker/${encodeURIComponent(ticker)}/range/1/day/` +
+    `${from}/${to}`,
+  )
+  url.searchParams.set('adjusted', 'false')
+  url.searchParams.set('sort', 'asc')
+  url.searchParams.set('limit', '50000')
+  url.searchParams.set('apiKey', apiKey)
+
+  let lastError: unknown
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await massiveFetch(() => fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      }))
+      let payload: MassiveAggregateResponse
+      try {
+        payload = await response.json() as MassiveAggregateResponse
+      } catch (error) {
+        throw new HistoricalPriceProtocolError(
+          `期权历史行情返回无效 JSON：${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+      if (response.status === 404) {
+        throw new HistoricalPriceNotFoundError(`${symbol} 没有可用的历史期权行情`)
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw new HistoricalPriceUnavailableError('历史期权行情凭据无效或无权访问该历史范围')
+      }
+      if (!response.ok) {
+        const detail = typeof payload.error === 'string'
+          ? payload.error
+          : typeof payload.message === 'string' ? payload.message : `HTTP ${response.status}`
+        throw new Error(`期权历史行情请求失败：${detail}`)
+      }
+      return parseMassiveOptionAggregates(symbol, payload, from, to)
+    } catch (error) {
+      if (error instanceof HistoricalPriceNotFoundError ||
+          error instanceof HistoricalPriceUnavailableError ||
+          error instanceof HistoricalPriceProtocolError ||
+          error instanceof MassiveRateLimitError) throw error
+      lastError = error
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt))
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
 }
 
 async function requestNasdaqHistorical(
@@ -166,6 +309,7 @@ export async function fetchHistoricalPrices(
   from: string,
   to: string,
 ): Promise<HistoricalPrice[]> {
+  if (assetClass === 'OPTION') return fetchOptionHistoricalPrices(symbol, from, to)
   const assetclass = assetClassParam(assetClass)
   if (assetclass === null) return []
   if (assetclass === 'etf') {

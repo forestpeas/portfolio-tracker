@@ -250,6 +250,25 @@ export interface PortfolioSummary {
   hasMissingPrice: boolean
 }
 
+export type SnapshotValuationIssueReason =
+  | 'PRICE_NOT_FOUND'
+  | 'OPTION_HISTORY_UNAVAILABLE'
+  | 'SPLIT_COVERAGE_UNVERIFIED'
+  | 'SPLIT_CONFLICT'
+  | 'STALE_PRICE_EXCEEDED'
+  | 'PENDING_RETRY'
+
+export interface SnapshotValuationIssueRange {
+  symbol: string
+  assetClass: AssetClass
+  reason: SnapshotValuationIssueReason
+  from: string
+  to: string
+  detail: string
+  action: string
+  retryable: boolean
+}
+
 export interface PlatformBreakdown {
   platformId: number
   platformName: string

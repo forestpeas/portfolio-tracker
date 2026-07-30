@@ -12,21 +12,33 @@ import {
 import { isOccSymbol } from '../domain/options.js'
 import { buildLots, type LotInput } from '../domain/positions.js'
 import { computeCashLedger, type CashFlowInput } from '../domain/returns.js'
-import type { AssetClass, Quote } from '../domain/types.js'
+import type {
+  AssetClass,
+  Quote,
+  SnapshotValuationIssueReason,
+  SnapshotValuationIssueRange,
+} from '../domain/types.js'
 import {
   addBenchmarkRetryRange,
   benchmarkRetryRange,
   clearBenchmarkRetryRange,
+  earliestMarketDataFetchFrom,
+  earliestUndiagnosedMissingSnapshot,
   getDailySnapshot,
-  keepSnapshotDirtyFrom,
+  latestPriceDatesOnOrBefore,
   listDailyPrices,
   listMarketSplits,
   listDailySnapshots,
+  listSnapshotValuationIssueRanges,
+  manualPriceCandidatesOnOrBefore,
+  marketDataFetchStates,
+  marketDataRetryPlan,
   marketSplitCoverage,
   markSnapshotRebuildComplete,
   priceCandidatesOnOrBefore,
   snapshotRevision,
   snapshotState,
+  setMarketDataFetchState,
   upsertDailyPrices,
   upsertDailySnapshotIfRevision,
   type DailyPrice,
@@ -37,11 +49,17 @@ import { listInstruments, nameMap } from '../repo/instruments.js'
 import { listPlatforms } from '../repo/platforms.js'
 import { allLotInputs } from '../repo/transactions.js'
 import { todayLocal } from '../util/date.js'
-import { fetchHistoricalPrices, type HistoricalPrice } from './historical-quotes.js'
+import { QTY_EPSILON, roundQty } from '../util/num.js'
+import {
+  fetchHistoricalPrices,
+  HistoricalPriceNotFoundError,
+  HistoricalPriceProtocolError,
+  HistoricalPriceUnavailableError,
+  type HistoricalPrice,
+} from './historical-quotes.js'
 import {
   cacheMarketSplitHistory,
-  fetchMarketSplitHistory,
-  MarketSplitHistoryUnavailableError,
+  fetchMarketSplitHistoryWithFallback,
   type MarketSplitProvider,
 } from './market-splits.js'
 import { getQuotes } from './quotes.js'
@@ -73,7 +91,11 @@ interface HistoricalProvider {
 }
 
 let historicalProvider: HistoricalProvider = fetchHistoricalPrices
-let splitProvider: MarketSplitProvider = fetchMarketSplitHistory
+let splitProvider: MarketSplitProvider = fetchMarketSplitHistoryWithFallback
+let marketDataRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+const RETRYABLE_MARKET_DATA_STATUSES = ['PENDING_RETRY', 'PROTOCOL_ERROR'] as const
+const MAX_TIMER_DELAY_MS = 2_147_483_647
 
 /** 测试可注入静态行情，避免访问公网。 */
 export function setHistoricalPriceProviderForTests(provider: HistoricalProvider | null): void {
@@ -83,11 +105,13 @@ export function setHistoricalPriceProviderForTests(provider: HistoricalProvider 
 /** 清理仅存在于当前进程的基准重试状态，避免测试之间相互影响。 */
 export function resetSnapshotRuntimeStateForTests(): void {
   // 基准重试状态存放在数据库中；测试夹具负责像其他缓存表一样清理它。
+  if (marketDataRetryTimer !== null) clearTimeout(marketDataRetryTimer)
+  marketDataRetryTimer = null
 }
 
 /** 测试可注入完整公司行动历史，避免访问公网。 */
 export function setMarketSplitProviderForTests(provider: MarketSplitProvider | null): void {
-  splitProvider = provider ?? fetchMarketSplitHistory
+  splitProvider = provider ?? fetchMarketSplitHistoryWithFallback
 }
 
 function platformNameMap(): Map<number, string> {
@@ -132,21 +156,18 @@ function upsertHistoricalPrices(prices: readonly HistoricalPrice[]): void {
 }
 
 async function cacheHistoricalPrices(
-  spans: ReadonlyMap<string, { from: string; to: string }>,
+  spans: ReadonlyMap<string, readonly { from: string; to: string }[]>,
   classes: ReadonlyMap<string, AssetClass>,
   from: string,
   to: string,
-): Promise<{ portfolioRetryFrom: string | null }> {
-  let portfolioRetryFrom: string | null = null
-  const retry = (date: string) => {
-    if (portfolioRetryFrom === null || date < portfolioRetryFrom) portfolioRetryFrom = date
-  }
-  const targets = [...spans.keys()].filter((symbol) => !isOccSymbol(symbol))
+): Promise<void> {
+  const targets = [...spans].flatMap(([symbol, ranges]) =>
+    ranges.map((span) => ({ symbol, span })),
+  )
   for (let index = 0; index < targets.length; index += 4) {
     const group = targets.slice(index, index + 4)
     const settled = await Promise.allSettled(
-      group.map((symbol) => {
-        const span = spans.get(symbol)!
+      group.map(({ symbol, span }) => {
         const targetFrom = span.from > from ? span.from : from
         const targetTo = span.to < to ? span.to : to
         return targetFrom > targetTo
@@ -157,10 +178,58 @@ async function cacheHistoricalPrices(
     const fulfilledPrices: HistoricalPrice[] = []
     for (let resultIndex = 0; resultIndex < settled.length; resultIndex += 1) {
       const result = settled[resultIndex]
-      if (result.status === 'fulfilled') fulfilledPrices.push(...result.value)
+      const { symbol, span } = group[resultIndex]
+      const targetFrom = span.from > from ? span.from : from
+      const targetTo = span.to < to ? span.to : to
+      if (targetFrom > targetTo) continue
+      if (result.status === 'fulfilled') {
+        fulfilledPrices.push(...result.value)
+        const previousState = marketDataFetchStates('HISTORICAL_PRICE', [symbol]).get(symbol)
+        const previousFailureStillUnresolved = previousState !== undefined &&
+          previousState.status !== 'VERIFIED' &&
+          targetFrom > previousState.requestedFrom
+        if (!previousFailureStillUnresolved) {
+          setMarketDataFetchState({
+            kind: 'HISTORICAL_PRICE',
+            symbol,
+            requestedFrom: targetFrom,
+            requestedTo: targetTo,
+            status: result.value.length > 0 ? 'VERIFIED' : 'NOT_FOUND',
+            provider: result.value[0]?.source ?? null,
+            lastError: result.value.length > 0 ? null : `${symbol} 在请求区间没有历史收盘价`,
+            retryCount: 0,
+            nextRetryAt: null,
+          })
+        }
+      }
       else {
-        const span = spans.get(group[resultIndex])!
-        retry(span.from > from ? span.from : from)
+        const permanent = result.reason instanceof HistoricalPriceNotFoundError ||
+          result.reason instanceof HistoricalPriceUnavailableError
+        const protocol = result.reason instanceof HistoricalPriceProtocolError
+        const previousState = marketDataFetchStates('HISTORICAL_PRICE', [symbol]).get(symbol)
+        const requestedFrom = previousState !== undefined &&
+          previousState.status !== 'VERIFIED' && previousState.requestedFrom < targetFrom
+          ? previousState.requestedFrom
+          : targetFrom
+        const requestedTo = previousState !== undefined &&
+          previousState.status !== 'VERIFIED' && previousState.requestedTo > targetTo
+          ? previousState.requestedTo
+          : targetTo
+        setMarketDataFetchState({
+          kind: 'HISTORICAL_PRICE',
+          symbol,
+          requestedFrom,
+          requestedTo,
+          status: result.reason instanceof HistoricalPriceNotFoundError
+            ? 'NOT_FOUND'
+            : result.reason instanceof HistoricalPriceUnavailableError
+              ? 'SOURCE_UNAVAILABLE'
+              : protocol ? 'PROTOCOL_ERROR' : 'PENDING_RETRY',
+          provider: isOccSymbol(symbol) ? 'massive' : 'nasdaq',
+          lastError: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          retryCount: (previousState?.retryCount ?? 0) + 1,
+          nextRetryAt: permanent ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
+        })
         console.warn('[snapshots] 历史行情抓取失败:', result.reason)
       }
     }
@@ -184,7 +253,6 @@ async function cacheHistoricalPrices(
     }
   }
   upsertHistoricalPrices(fulfilledBenchmarkPrices)
-  return { portfolioRetryFrom }
 }
 
 /**
@@ -203,19 +271,17 @@ function firstTradeDates(transactions: readonly LotInput[]): Map<string, string>
 }
 
 async function cacheMarketSplits(
-  spans: ReadonlyMap<string, { from: string; to: string }>,
+  spans: ReadonlyMap<string, readonly { from: string; to: string }[]>,
   classes: ReadonlyMap<string, AssetClass>,
   transactions: readonly LotInput[],
   through: string,
-  retryFrom: string,
-): Promise<{ retryFrom: string | null }> {
-  let pendingRetryFrom: string | null = null
+): Promise<void> {
   const firstBusinessDate = firstTradeDates(transactions)
   const targets = [...spans.entries()]
     .filter(([symbol]) => !isOccSymbol(symbol) && classes.get(symbol) !== 'OPTION')
-    .map(([symbol, span]) => ({
+    .map(([symbol, ranges]) => ({
       symbol,
-      coveredFrom: firstBusinessDate.get(symbol) ?? span.from,
+      coveredFrom: firstBusinessDate.get(symbol) ?? ranges[0].from,
     }))
   for (let index = 0; index < targets.length; index += 4) {
     const group = targets.slice(index, index + 4)
@@ -226,23 +292,12 @@ async function cacheMarketSplits(
       const result = settled[resultIndex]
       if (result.status === 'fulfilled') continue
       const { symbol } = group[resultIndex]
-      if (!(result.reason instanceof MarketSplitHistoryUnavailableError) &&
-          (pendingRetryFrom === null || retryFrom < pendingRetryFrom)) {
-        pendingRetryFrom = retryFrom
-      }
       console.warn(
         `[snapshots] ${symbol} 拆股历史抓取失败:`,
         result.reason instanceof Error ? result.reason.message : result.reason,
       )
     }
   }
-  return { retryFrom: pendingRetryFrom }
-}
-
-function earlierNullable(a: string | null, b: string | null): string | null {
-  if (a === null) return b
-  if (b === null) return a
-  return a < b ? a : b
 }
 
 function quoteFromPrice(symbol: string, close: number | undefined, date: string): Quote {
@@ -270,6 +325,94 @@ interface SplitIntegrity {
   carryBarriers: Map<string, string[]>
   invalidFrom: Map<string, string>
   unverifiedSymbols: Set<string>
+}
+
+interface SnapshotIssue {
+  symbol: string
+  assetClass: AssetClass
+  reason: SnapshotValuationIssueReason
+  detail: string
+  action: string
+  retryable: boolean
+}
+
+function issueForMissingPrice(
+  symbol: string,
+  assetClass: AssetClass,
+  date: string,
+  hadCandidate: boolean,
+  latestPriceDate: string | undefined,
+  splits: SplitIntegrity,
+): SnapshotIssue {
+  if (assetClass !== 'OPTION' && splits.invalidFrom.has(symbol) &&
+      date >= splits.invalidFrom.get(symbol)!) {
+    return {
+      symbol,
+      assetClass,
+      reason: 'SPLIT_CONFLICT',
+      detail: `${symbol} 的市场拆股记录与本地拆股流水不一致`,
+      action: '请核对并补齐所有持有平台的拆股流水后重建快照',
+      retryable: false,
+    }
+  }
+  if (assetClass !== 'OPTION' && splits.unverifiedSymbols.has(symbol) && hadCandidate) {
+    const state = marketDataFetchStates('SPLIT_COVERAGE', [symbol]).get(symbol)
+    const retryable = state?.status === 'PENDING_RETRY' || state?.status === 'PROTOCOL_ERROR'
+    return {
+      symbol,
+      assetClass,
+      reason: retryable ? 'PENDING_RETRY' : 'SPLIT_COVERAGE_UNVERIFIED',
+      detail: retryable
+        ? `${symbol} 的公司行动覆盖验证失败，系统将自动重试`
+        : `${symbol} 缺少公司行动覆盖验证`,
+      action: retryable
+        ? '无需操作；外部数据源恢复后会自动重试'
+        : '请检查证券代码或补录缺少的拆股流水',
+      retryable,
+    }
+  }
+  if (latestPriceDate !== undefined && daysBetween(latestPriceDate, date) > MAX_CARRIED_PRICE_DAYS) {
+    return {
+      symbol,
+      assetClass,
+      reason: 'STALE_PRICE_EXCEEDED',
+      detail: `${symbol} 最近的可用收盘价为 ${latestPriceDate}，超过 7 天结转上限`,
+      action: assetClass === 'OPTION'
+        ? '请按合约和日期补录真实历史收盘价'
+        : '请刷新历史行情或检查证券代码',
+      retryable: false,
+    }
+  }
+  const state = marketDataFetchStates('HISTORICAL_PRICE', [symbol]).get(symbol)
+  const retryable = state?.status === 'PENDING_RETRY' || state?.status === 'PROTOCOL_ERROR'
+  if (retryable) {
+    return {
+      symbol,
+      assetClass,
+      reason: 'PENDING_RETRY',
+      detail: `${symbol} 的历史行情抓取失败，系统将自动重试`,
+      action: '无需操作；外部数据源恢复后会自动重试',
+      retryable: true,
+    }
+  }
+  if (assetClass === 'OPTION') {
+    return {
+      symbol,
+      assetClass,
+      reason: 'OPTION_HISTORY_UNAVAILABLE',
+      detail: state?.lastError ?? `${symbol} 缓存中没有真实的历史期权收盘价`,
+      action: '请配置历史期权行情 provider，或按合约和日期补录真实收盘价',
+      retryable: false,
+    }
+  }
+  return {
+    symbol,
+    assetClass,
+    reason: 'PRICE_NOT_FOUND',
+    detail: `${symbol} 缓存中没有可用的历史收盘价`,
+    action: '请刷新历史行情或检查证券代码',
+    retryable: false,
+  }
 }
 
 /**
@@ -425,8 +568,27 @@ function buildSnapshot(
     date,
     addDays(date, -MAX_CARRIED_PRICE_DAYS),
   )
+  const manualCandidates = manualPriceCandidatesOnOrBefore(
+    openSymbols,
+    date,
+    addDays(date, -MAX_CARRIED_PRICE_DAYS),
+  )
+  const latestPriceDates = latestPriceDatesOnOrBefore(openSymbols, date)
+  const candidatesBySymbol = new Map<string, DailyPrice[]>()
+  for (const symbol of openSymbols) {
+    candidatesBySymbol.set(symbol, [
+      ...(manualCandidates.get(symbol) ?? []),
+      ...(priceCandidates.get(symbol) ?? []),
+    ].sort((a, b) => {
+      const dateOrder = b.date.localeCompare(a.date)
+      if (dateOrder !== 0) return dateOrder
+      if (a.source === 'manual-historical') return -1
+      if (b.source === 'manual-historical') return 1
+      return a.priceBasis === 'SPLIT_ADJUSTED' ? -1 : 1
+    }))
+  }
   const firstTradeDate = firstTradeDates(allTransactions)
-  const adjustedThrough = [...priceCandidates.values()].flat()
+  const adjustedThrough = [...candidatesBySymbol.values()].flat()
     .flatMap((price) => price.adjustedThrough === null ? [] : [price.adjustedThrough])
     .reduce((latest, value) => value > latest ? value : latest, date)
   const splits = splitIntegrity ?? splitEvents(
@@ -446,11 +608,16 @@ function buildSnapshot(
     for (const date of barriers) if (!dates.includes(date)) dates.push(date)
     splitDatesBySymbol.set(symbol, dates)
   }
+  const classes = assetClassMap()
+  const issues: SnapshotIssue[] = []
   const quotes = new Map(
     openSymbols.map((symbol) => {
       let close: number | undefined
       if (!unavailablePrices.has(symbol)) {
-        for (const price of priceCandidates.get(symbol) ?? []) {
+        for (const price of candidatesBySymbol.get(symbol) ?? []) {
+          // 当前手动价只服务实时持仓，不能在日期滚动后冒充历史收盘价。
+          // 按日期补录的历史价存放在独立表中，source 为 manual-historical。
+          if (isOccSymbol(symbol) && price.source === 'manual') continue
           const splitInCarriedInterval = splitDatesBySymbol.get(symbol)?.some(
             (splitDate) => splitDate > price.date && splitDate <= date,
           )
@@ -465,6 +632,16 @@ function buildSnapshot(
           )
           if (close !== undefined) break
         }
+      }
+      if (close === undefined) {
+        issues.push(issueForMissingPrice(
+          symbol,
+          classes.get(symbol) ?? (isOccSymbol(symbol) ? 'OPTION' : 'STOCK'),
+          date,
+          (candidatesBySymbol.get(symbol)?.length ?? 0) > 0,
+          latestPriceDates.get(symbol),
+          splits,
+        ))
       }
       return [symbol, quoteFromPrice(symbol, close, date)]
     }),
@@ -490,7 +667,7 @@ function buildSnapshot(
     totalAssets: portfolio.summary.totalAssets,
     cashTracked: portfolio.summary.cashTracked,
     hasMissingPrice: portfolio.summary.hasMissingPrice,
-  }, revision)
+  }, revision, issues)
 }
 
 /** 使用已缓存日线同步重建单日快照，供维护脚本与测试精确复算。 */
@@ -505,14 +682,14 @@ async function captureToday(
   transactions: readonly LotInput[],
   cashFlows: readonly CashFlowInput[],
   revision: number,
-): Promise<{ snapshot: DailySnapshot | null; portfolioRetry: boolean }> {
+): Promise<void> {
   const relevantTransactions = transactions.filter((transaction) => transaction.tradeDate <= date)
   const lots = buildLots(relevantTransactions, { asOf: date })
   const symbols = [...new Set(lots.filter((lot) => lot.quantity !== 0).map((lot) => lot.symbol))]
   const quotes = await getQuotes([...new Set([...symbols, ...BENCHMARKS])], { refresh: true })
   upsertDailyPrices(
     [...quotes.values()].flatMap((quote) =>
-      quote.price === null
+      quote.price === null || (quote.isManual && isOccSymbol(quote.symbol))
         ? []
         : quote.stale
           ? []
@@ -526,12 +703,60 @@ async function captureToday(
             }],
     ),
   )
+  const manualHistoricalToday = manualPriceCandidatesOnOrBefore(symbols, date, date)
   const unavailablePrices = new Set(
     symbols.filter((symbol) => {
       const quote = quotes.get(symbol)
-      return quote === undefined || quote.price === null || quote.stale
+      const hasManualHistoricalClose = manualHistoricalToday
+        .get(symbol)?.some((price) => price.date === date) ?? false
+      return !hasManualHistoricalClose &&
+        (quote === undefined || quote.price === null || quote.stale ||
+          (quote.isManual && isOccSymbol(symbol)))
     }),
   )
+  for (const symbol of symbols) {
+    if (unavailablePrices.has(symbol)) continue
+    const previous = marketDataFetchStates('HISTORICAL_PRICE', [symbol]).get(symbol)
+    // 今日行情成功只能解除“今天没抓到”的状态；更早的历史失败仍需按原区间补抓。
+    if (previous !== undefined && previous.status !== 'VERIFIED' && previous.requestedFrom < date) {
+      continue
+    }
+    const quote = quotes.get(symbol)
+    const hasManualHistoricalClose = manualHistoricalToday
+      .get(symbol)?.some((price) => price.date === date) ?? false
+    setMarketDataFetchState({
+      kind: 'HISTORICAL_PRICE',
+      symbol,
+      requestedFrom: date,
+      requestedTo: date,
+      status: 'VERIFIED',
+      provider: hasManualHistoricalClose ? 'manual-historical' : (quote?.source ?? null),
+      lastError: null,
+      retryCount: 0,
+      nextRetryAt: null,
+    })
+  }
+  for (const symbol of unavailablePrices) {
+    const option = isOccSymbol(symbol)
+    const previous = marketDataFetchStates('HISTORICAL_PRICE', [symbol]).get(symbol)
+    const requestedFrom = previous !== undefined && previous.status !== 'VERIFIED' &&
+      previous.requestedFrom < date
+      ? previous.requestedFrom
+      : date
+    setMarketDataFetchState({
+      kind: 'HISTORICAL_PRICE',
+      symbol,
+      requestedFrom,
+      requestedTo: date,
+      status: option ? 'SOURCE_UNAVAILABLE' : 'PENDING_RETRY',
+      provider: null,
+      lastError: option
+        ? `${symbol} 当日没有手工或合约级历史收盘价`
+        : `${symbol} 的当前行情缺失或已经过期`,
+      retryCount: (previous?.retryCount ?? 0) + 1,
+      nextRetryAt: option ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
+    })
+  }
   for (const symbol of BENCHMARKS) {
     const quote = quotes.get(symbol)
     if (quote === undefined || quote.price === null || quote.stale) {
@@ -540,11 +765,7 @@ async function captureToday(
       clearBenchmarkRetry(symbol, date, date)
     }
   }
-  const snapshot = buildSnapshot(date, transactions, cashFlows, revision, unavailablePrices)
-  return {
-    snapshot,
-    portfolioRetry: [...unavailablePrices].some((symbol) => !isOccSymbol(symbol)),
-  }
+  buildSnapshot(date, transactions, cashFlows, revision, unavailablePrices)
 }
 
 export interface RebuildSnapshotsOptions {
@@ -587,20 +808,15 @@ export async function rebuildSnapshots(
     return { generated: 0, from, to, completed: true }
   }
 
-  // 快照按日生成，但日价仅需覆盖实际持仓期间，避免为尚未买入或已经清仓的代码
-  // 拉取整段历史。对已清仓标的保留到最后一笔流水日即可。
+  // 快照按日生成，但日价仅需覆盖实际持仓期间，避免为尚未买入、已经清仓
+  // 或在两个独立持仓区间之间的日期拉取行情。
   const spans = symbolDateSpans(transactions, from, to)
   const classes = assetClassMap()
 
   const historyTo = to < today ? to : previousDate(today)
-  let retryFrom: string | null = null
   if (from <= historyTo) {
-    const splitCache = await cacheMarketSplits(spans, classes, transactions, today, from)
-    const priceCache = await cacheHistoricalPrices(spans, classes, from, historyTo)
-    retryFrom = earlierNullable(
-      priceCache.portfolioRetryFrom,
-      splitCache.retryFrom,
-    )
+    await cacheMarketSplits(spans, classes, transactions, today)
+    await cacheHistoricalPrices(spans, classes, from, historyTo)
   }
 
   let generated = 0
@@ -610,8 +826,7 @@ export async function rebuildSnapshots(
       return { generated, from, to, completed: false }
     }
     if (date === today) {
-      const capture = await captureToday(date, transactions, cashFlows, revision)
-      if (capture.portfolioRetry) retryFrom = earlierNullable(retryFrom, today)
+      await captureToday(date, transactions, cashFlows, revision)
     } else {
       buildSnapshot(date, transactions, cashFlows, revision)
     }
@@ -625,9 +840,6 @@ export async function rebuildSnapshots(
   if (to === today && dirtyFrom !== null && dirtyFrom <= today && requestedFrom !== null) {
     markSnapshotRebuildComplete(revision, requestedFrom, to)
   }
-  if (retryFrom !== null) {
-    keepSnapshotDirtyFrom(revision, retryFrom)
-  }
   return { generated, from, to, completed: true }
 }
 
@@ -635,30 +847,92 @@ function symbolDateSpans(
   transactions: readonly LotInput[],
   from: string,
   to: string,
-): Map<string, { from: string; to: string }> {
-  const spans = new Map<string, { from: string; to: string }>()
-  for (const transaction of transactions) {
-    if (transaction.tradeDate > to) continue
-    const current = spans.get(transaction.symbol)
-    if (!current) {
-      spans.set(transaction.symbol, {
-        from: transaction.tradeDate > from ? transaction.tradeDate : from,
-        to: transaction.tradeDate,
-      })
-    } else {
-      if (transaction.tradeDate < current.from) current.from = transaction.tradeDate
-      if (transaction.tradeDate > current.to) current.to = transaction.tradeDate
+): Map<string, { from: string; to: string }[]> {
+  const spans = new Map<string, { from: string; to: string }[]>()
+  if (from > to) return spans
+
+  const ordered = transactions
+    .filter((transaction) => transaction.tradeDate <= to)
+    .sort((a, b) => {
+      if (a.tradeDate !== b.tradeDate) return a.tradeDate < b.tradeDate ? -1 : 1
+      if ((a.type === 'SPLIT') !== (b.type === 'SPLIT')) return a.type === 'SPLIT' ? -1 : 1
+      return a.id - b.id
+    })
+  const quantities = new Map<string, number>()
+  const openLotsBySymbol = new Map<string, number>()
+
+  const apply = (transaction: LotInput): void => {
+    const key = `${transaction.symbol}\u0000${transaction.platformId}`
+    const current = quantities.get(key) ?? 0
+    const wasOpen = roundQty(current) !== 0
+    let next = current
+    if (transaction.type === 'SPLIT') next *= transaction.quantity
+    else if (
+      transaction.type === 'BUY' || transaction.type === 'EQUITY_AWARD' ||
+      transaction.type === 'BUY_TO_OPEN'
+    ) next += transaction.quantity
+    else if (transaction.type === 'SELL_TO_OPEN') next -= transaction.quantity
+    else if (transaction.type !== 'DIVIDEND') {
+      const shortClose = transaction.type === 'BUY_TO_CLOSE' || transaction.type === 'ASSIGN' ||
+        (transaction.type === 'EXPIRE' && current < 0)
+      const available = shortClose ? Math.max(0, -current) : Math.max(0, current)
+      const closeQty = Math.min(transaction.quantity, available)
+      next += shortClose ? closeQty : -closeQty
+    }
+    if (Math.abs(next) < QTY_EPSILON) next = 0
+
+    const isOpen = roundQty(next) !== 0
+    if (wasOpen !== isOpen) {
+      const count = openLotsBySymbol.get(transaction.symbol) ?? 0
+      if (isOpen) openLotsBySymbol.set(transaction.symbol, count + 1)
+      else if (count <= 1) openLotsBySymbol.delete(transaction.symbol)
+      else openLotsBySymbol.set(transaction.symbol, count - 1)
+    }
+    quantities.set(key, next)
+  }
+
+  let index = 0
+  while (index < ordered.length && ordered[index].tradeDate < from) {
+    apply(ordered[index])
+    index += 1
+  }
+
+  const openedAt = new Map<string, string>()
+  for (const symbol of openLotsBySymbol.keys()) openedAt.set(symbol, from)
+
+  while (index < ordered.length) {
+    const date = ordered[index].tradeDate
+    const previouslyOpen = new Map<string, boolean>()
+    while (index < ordered.length && ordered[index].tradeDate === date) {
+      const transaction = ordered[index]
+      if (!previouslyOpen.has(transaction.symbol)) {
+        previouslyOpen.set(transaction.symbol, openLotsBySymbol.has(transaction.symbol))
+      }
+      apply(transaction)
+      index += 1
+    }
+
+    for (const [symbol, wasOpen] of previouslyOpen) {
+      const isOpen = openLotsBySymbol.has(symbol)
+      if (!wasOpen && isOpen) {
+        openedAt.set(symbol, date)
+      } else if (wasOpen && !isOpen) {
+        const start = openedAt.get(symbol) ?? from
+        const end = previousDate(date)
+        if (start <= end) {
+          const ranges = spans.get(symbol) ?? []
+          ranges.push({ from: start, to: end })
+          spans.set(symbol, ranges)
+        }
+        openedAt.delete(symbol)
+      }
     }
   }
-  const openSymbols = new Set(
-    buildLots(transactions.filter((transaction) => transaction.tradeDate <= to))
-      .filter((lot) => lot.quantity !== 0)
-      .map((lot) => lot.symbol),
-  )
-  for (const [symbol, span] of spans) {
-    if (span.from < from) span.from = from
-    if (openSymbols.has(symbol)) span.to = to
-    else if (span.to > to) span.to = to
+
+  for (const [symbol, start] of openedAt) {
+    const ranges = spans.get(symbol) ?? []
+    ranges.push({ from: start, to })
+    spans.set(symbol, ranges)
   }
   return spans
 }
@@ -673,6 +947,58 @@ function daysBetween(from: string, to: string): number {
   return Math.round(
     (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000,
   )
+}
+
+function requiredMarketDataRanges(
+  transactions: readonly LotInput[],
+  through: string,
+): Map<string, { from: string; to: string }[]> {
+  const firstTrade = transactions
+    .filter((transaction) => transaction.tradeDate <= through)
+    .map((transaction) => transaction.tradeDate)
+    .reduce<string | null>(
+      (earliest, date) => earliest === null || date < earliest ? date : earliest,
+      null,
+    )
+  return firstTrade === null ? new Map() : symbolDateSpans(transactions, firstTrade, through)
+}
+
+function armMarketDataRetry(plan: ReturnType<typeof marketDataRetryPlan>): void {
+  if (marketDataRetryTimer !== null) {
+    clearTimeout(marketDataRetryTimer)
+    marketDataRetryTimer = null
+  }
+  if (plan === null) return
+
+  const delay = Math.min(
+    MAX_TIMER_DELAY_MS,
+    Math.max(0, Date.parse(plan.retryAt) - Date.now()),
+  )
+  marketDataRetryTimer = setTimeout(() => {
+    marketDataRetryTimer = null
+    const retryToday = todayLocal()
+    const current = marketDataRetryPlan(
+      RETRYABLE_MARKET_DATA_STATUSES,
+      retryToday,
+      requiredMarketDataRanges(allLotInputs(), retryToday),
+    )
+    if (current === null) return
+    if (Date.parse(current.retryAt) > Date.now()) {
+      scheduleMarketDataRetry()
+      return
+    }
+    queueSnapshotRebuild({ from: current.from, to: retryToday })
+  }, delay)
+  marketDataRetryTimer.unref?.()
+}
+
+function scheduleMarketDataRetry(): void {
+  const today = todayLocal()
+  armMarketDataRetry(marketDataRetryPlan(
+    RETRYABLE_MARKET_DATA_STATUSES,
+    today,
+    requiredMarketDataRanges(allLotInputs(), today),
+  ))
 }
 
 let rebuildJob: Promise<RebuildResult> | null = null
@@ -707,6 +1033,10 @@ function mergeRebuildOptions(
 }
 
 function startRebuildJob(options: RebuildSnapshotsOptions): void {
+  if (marketDataRetryTimer !== null) {
+    clearTimeout(marketDataRetryTimer)
+    marketDataRetryTimer = null
+  }
   rebuildJob = rebuildSnapshots(options)
     .then((result) => {
       if (!result.completed) {
@@ -735,6 +1065,7 @@ function startRebuildJob(options: RebuildSnapshotsOptions): void {
       const next = pendingRebuild
       pendingRebuild = null
       if (next) startRebuildJob(next)
+      else scheduleMarketDataRetry()
     })
   // 后台任务的错误已经记录；这里消费 rejection，避免产生未处理拒绝。
   void rebuildJob.catch(() => {})
@@ -765,6 +1096,20 @@ export function queueTodaySnapshot(): void {
   const cashFlows = allCashFlowInputs()
   const recordedFrom = firstRecordedDate(transactions, cashFlows, today)
   const state = snapshotState()
+  const requiredRanges = requiredMarketDataRanges(transactions, today)
+  const retryPlan = marketDataRetryPlan(
+    RETRYABLE_MARKET_DATA_STATUSES,
+    today,
+    requiredRanges,
+  )
+  const providerRetryFrom = earliestMarketDataFetchFrom(
+    RETRYABLE_MARKET_DATA_STATUSES,
+    today,
+    requiredRanges,
+  )
+  armMarketDataRetry(
+    retryPlan !== null && Date.parse(retryPlan.retryAt) > Date.now() ? retryPlan : null,
+  )
   const activeDirtyFrom = state.dirtyFrom !== null && state.dirtyFrom <= today
     ? state.dirtyFrom
     : null
@@ -799,7 +1144,7 @@ export function queueTodaySnapshot(): void {
     )
   if (
     latest === today && activeDirtyFrom === null && !missingPrefix &&
-    benchmarkRetryFrom === null
+    benchmarkRetryFrom === null && providerRetryFrom === null
   ) return
   const historicalBenchmarkRetryFrom = benchmarkRetries
     .filter((retry) => retry.from < today)
@@ -810,7 +1155,7 @@ export function queueTodaySnapshot(): void {
     )
   if (
     latest === today && activeDirtyFrom === null && !missingPrefix &&
-    historicalBenchmarkRetryFrom === null
+    historicalBenchmarkRetryFrom === null && providerRetryFrom === null
   ) {
     queueSnapshotRebuild({ from: today, to: today })
     return
@@ -819,6 +1164,7 @@ export function queueTodaySnapshot(): void {
   const incrementalFrom = latest ? addDays(latest < today ? latest : today, -7) : recordedFrom
   const from = [
     activeDirtyFrom,
+    providerRetryFrom,
     missingPrefix ? recordedFrom : null,
     historicalBenchmarkRetryFrom,
     incrementalFrom,
@@ -843,6 +1189,7 @@ export interface SnapshotSeries {
   benchmarkReturnType: 'PRICE_RETURN'
   rangeReturns: RangeReturns
   twr: TwrResult
+  valuationIssues: SnapshotValuationIssueRange[]
   coverage: {
     from: string | null
     to: string | null
@@ -853,6 +1200,8 @@ export interface SnapshotSeries {
     dirtyFrom: string | null
     recordedFrom: string | null
     calculationFrom: string | null
+    valuationIssuesPendingFrom: string | null
+    marketDataRetryFrom: string | null
     benchmarks: Record<BenchmarkSymbol, BenchmarkCoverage>
   }
 }
@@ -911,6 +1260,13 @@ export function getSnapshotSeries(from?: string, to?: string): SnapshotSeries {
     .filter((item) => !item.cashTracked || item.hasMissingPrice)
     .map((item) => item.date)
   const state = snapshotState()
+  const valuationIssuesPendingFrom = earliestUndiagnosedMissingSnapshot(recordedFrom ?? undefined, rangeTo)
+  const requiredRanges = requiredMarketDataRanges(transactions, rangeTo)
+  const marketDataRetryFrom = earliestMarketDataFetchFrom(
+    RETRYABLE_MARKET_DATA_STATUSES,
+    rangeTo,
+    requiredRanges,
+  )
   const calculationFrom = calculationItems[0]?.date ?? null
   const missingCalculationPrefix = recordedFrom !== null && recordedFrom <= rangeTo &&
     (calculationFrom === null || calculationFrom > recordedFrom)
@@ -930,6 +1286,7 @@ export function getSnapshotSeries(from?: string, to?: string): SnapshotSeries {
     twr: pendingRebuild
       ? { value: null, unavailable: 'PENDING_REBUILD' }
       : computeTwr(calculationItems, flows, { includeOpeningPeriod: true }),
+    valuationIssues: listSnapshotValuationIssueRanges(from, rangeTo),
     coverage: {
       from: items[0]?.date ?? null,
       to: items.at(-1)?.date ?? null,
@@ -940,6 +1297,8 @@ export function getSnapshotSeries(from?: string, to?: string): SnapshotSeries {
       dirtyFrom: state.dirtyFrom,
       recordedFrom,
       calculationFrom,
+      valuationIssuesPendingFrom,
+      marketDataRetryFrom,
       benchmarks: {
         SPY: benchmarkCoverage('SPY'),
         QQQ: benchmarkCoverage('QQQ'),

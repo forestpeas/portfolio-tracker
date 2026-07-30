@@ -34,6 +34,8 @@ snapshotsRouter.get('/', (req, res) => {
     series.items.length === 0 ||
       missingPrefix ||
       missingCalculationPrefix ||
+      series.coverage.valuationIssuesPendingFrom !== null ||
+      series.coverage.marketDataRetryFrom !== null ||
       (series.coverage.dirtyFrom !== null && series.coverage.dirtyFrom <= effectiveTo) ||
       series.coverage.to === null || series.coverage.to < effectiveTo
   )
@@ -49,6 +51,8 @@ snapshotsRouter.get('/', (req, res) => {
       activeDirtyFrom,
       missingPrefix ? expectedFrom : null,
       missingCalculationPrefix ? series.coverage.recordedFrom : null,
+      series.coverage.valuationIssuesPendingFrom,
+      series.coverage.marketDataRetryFrom,
     ].filter((date): date is string => date !== null)
       .reduce<string | null>(
         (earliest, date) => earliest === null || date < earliest ? date : earliest,

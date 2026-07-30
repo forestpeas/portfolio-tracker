@@ -26,7 +26,10 @@ const XIRR_MISSING: Record<XirrUnavailable, { short: string; help: string }> = {
   },
   INCOMPLETE_ASSETS: {
     short: '资产不完整',
-    help: '部分现金支出缺少资金来源，或部分持仓缺少行情，期末总资产还不完整，因此暂不计算收益率。',
+    // 「部分现金支出缺少资金来源」和「部分持仓缺少行情」是两件独立的事，
+    // 各自有各自的修法。这里只说事实，不给做法——上面两条警告已经分别指了路，
+    // 在这儿再合并成一句「补入金或填价」会把它们又搅回一起。
+    help: '部分现金支出缺少资金来源，或部分持仓缺少行情，期末总资产还不完整，因此暂不计算收益率。上面的提示说明了缺的是哪一样。',
   },
   NO_SOLUTION: {
     short: '无解',
@@ -185,7 +188,14 @@ export function Funds() {
         <div className="alert alert--warn">
           <IconAlertTriangle size={15} className="alert__icon" />
           <div className="alert__text">
-            部分标的取不到行情，它们的市值暂未计入总资产，因此收益率暂不计算。
+            部分标的取不到现价，它们的市值暂未计入总资产，因此收益率暂不计算。
+            {/* 不写「补齐入金记录或手动填价」：这条警告说的是行情，跟资金流水无关。
+              * 在资金页给出这个建议，用户第一反应是自己漏记过入金——而那是另一条警告
+              * （untracked）的事，它就在上面几行，两者混起来只会让人分不清该修哪个。 */}
+            去<Link to="/dashboard" className="alert__link">总览</Link>
+            页点那一行的现价可以手动填入；如果缺的是历史某几天的价格，
+            <Link to="/analysis" className="alert__link">分析</Link>
+            页的「估值问题」会逐个标的说明原因。
           </div>
         </div>
       )}

@@ -387,3 +387,124 @@ test('资金总览在历史快照重建期间返回明确的 TWR 原因', async 
     setMarketSplitProviderForTests(null)
   }
 })
+
+test('快照 API 返回按日期范围聚合的估值诊断', async () => {
+  await drainSnapshotJobs()
+  db.prepare('DELETE FROM snapshot_valuation_issues').run()
+  db.prepare('DELETE FROM daily_snapshots').run()
+  const insertSnapshot = db.prepare(
+    `INSERT INTO daily_snapshots (
+       date, market_value, cost_basis, unrealized_pnl, realized_pnl,
+       dividend_income, cash_balance, total_assets, cash_tracked,
+       has_missing_price, generated_at
+     ) VALUES (?, 0, 0, 0, 0, 0, 0, 0, 1, 1, 'x')`,
+  )
+  const insertIssue = db.prepare(
+    `INSERT INTO snapshot_valuation_issues (
+       date, symbol, asset_class, reason, detail, action, retryable
+     ) VALUES (?, 'SGOV', 'STOCK', 'SPLIT_COVERAGE_UNVERIFIED',
+               'SGOV 缺少公司行动覆盖验证', '请检查证券代码或补录缺少的拆股流水', 0)`,
+  )
+  for (const date of ['2026-01-01', '2026-01-02']) {
+    insertSnapshot.run(date)
+    insertIssue.run(date)
+  }
+  db.prepare('UPDATE snapshot_state SET dirty_from = NULL').run()
+
+  const response = await json('/api/snapshots?from=2026-01-01&to=2026-01-02')
+
+  assert.deepEqual(response.body.valuationIssues, [{
+    symbol: 'SGOV',
+    assetClass: 'STOCK',
+    reason: 'SPLIT_COVERAGE_UNVERIFIED',
+    from: '2026-01-01',
+    to: '2026-01-02',
+    detail: 'SGOV 缺少公司行动覆盖验证',
+    action: '请检查证券代码或补录缺少的拆股流水',
+    retryable: false,
+  }])
+})
+
+test('市场数据重试冷却期间不会被 GET 立即重新排队', async () => {
+  await drainSnapshotJobs()
+  db.prepare('DELETE FROM snapshot_valuation_issues').run()
+  db.prepare('DELETE FROM daily_snapshots').run()
+  db.prepare('DELETE FROM daily_prices').run()
+  db.prepare('DELETE FROM market_splits').run()
+  db.prepare('DELETE FROM market_split_coverage').run()
+  db.prepare('DELETE FROM market_data_fetch_state').run()
+  db.prepare('DELETE FROM transactions').run()
+  db.prepare('DELETE FROM cash_flows').run()
+  db.prepare('DELETE FROM quotes').run()
+  db.prepare('UPDATE snapshot_state SET dirty_from = NULL').run()
+
+  const today = todayLocal()
+  const previous = new Date(`${today}T00:00:00Z`)
+  previous.setUTCDate(previous.getUTCDate() - 1)
+  const yesterday = previous.toISOString().slice(0, 10)
+  insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: yesterday, note: null })
+  insertTransaction({
+    platformId,
+    symbol: 'AAPL',
+    type: 'BUY',
+    tradeDate: yesterday,
+    quantity: 10,
+    price: 50,
+    fee: 0,
+    note: null,
+  })
+  const fetchedAt = new Date().toISOString()
+  for (const symbol of ['AAPL', 'SPY', 'QQQ']) {
+    db.prepare(
+      `INSERT INTO quotes (symbol, manual_price, manual_set_at)
+       VALUES (?, 100, ?)`,
+    ).run(symbol, fetchedAt)
+  }
+
+  setHistoricalPriceProviderForTests(async (symbol, _assetClass, from, to) =>
+    [from, to].filter((date, index, dates) => dates.indexOf(date) === index).map((date) => ({
+      symbol,
+      date,
+      close: 100,
+      source: 'test',
+      priceBasis: 'SPLIT_ADJUSTED' as const,
+      adjustedThrough: today,
+    })))
+  let splitCalls = 0
+  setMarketSplitProviderForTests(async () => {
+    splitCalls += 1
+    throw new Error('temporary split failure')
+  })
+
+  const first = await json(`/api/snapshots?from=${yesterday}&to=${today}`)
+  assert.equal(first.body.coverage.building, true)
+  await drainSnapshotJobs()
+  assert.equal(splitCalls, 1)
+
+  const coolingDown = await json(`/api/snapshots?from=${yesterday}&to=${today}`)
+  assert.equal(coolingDown.body.coverage.building, false)
+  assert.equal(coolingDown.body.coverage.dirtyFrom, null)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(splitCalls, 1)
+
+  db.prepare(
+    `UPDATE market_data_fetch_state SET next_retry_at = '2000-01-01T00:00:00.000Z'
+     WHERE kind = 'SPLIT_COVERAGE' AND symbol = 'AAPL'`,
+  ).run()
+  setMarketSplitProviderForTests(async (symbol, from, to) => ({
+    symbol,
+    splits: [],
+    coveredFrom: from,
+    coveredTo: to,
+    source: 'test',
+  }))
+
+  const retryDue = await json(`/api/snapshots?from=${yesterday}&to=${today}`)
+  assert.equal(retryDue.body.coverage.building, true)
+  await drainSnapshotJobs()
+  const recovered = await json(`/api/snapshots?from=${yesterday}&to=${today}`)
+  assert.equal(recovered.body.coverage.building, false)
+  assert.equal(recovered.body.coverage.marketDataRetryFrom, null)
+  setHistoricalPriceProviderForTests(null)
+  setMarketSplitProviderForTests(null)
+})

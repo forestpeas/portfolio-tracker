@@ -380,6 +380,53 @@ export interface CurvePoint {
   value: number
 }
 
+/**
+ * 某个标的在某段日期里估不出市值的原因。
+ *
+ * PRICE_NOT_FOUND = 缓存里没有这段区间的历史收盘价
+ * OPTION_HISTORY_UNAVAILABLE = 没有历史期权行情源，且没有补录过真实收盘价。
+ * 这一档不会被自动恢复：期权日线要按合约取，没有 provider 就永远抓不到。
+ * SPLIT_COVERAGE_UNVERIFIED = 拿不到公司行动历史，无法确认这段区间没漏拆股。
+ * 缺的是「拆股覆盖验证」，不是价格——补一个手工价并不能让它变可信。
+ * SPLIT_CONFLICT = 市场拆股记录与本地拆股流水对不上，供应商的调整价还原不回来
+ * STALE_PRICE_EXCEEDED = 有旧价格，但离这天太远，超过了允许结转的期限
+ * PENDING_RETRY = 上次抓取失败已排队重试，等重试成功就有值
+ */
+export type SnapshotValuationIssueReason =
+  | 'PRICE_NOT_FOUND'
+  | 'OPTION_HISTORY_UNAVAILABLE'
+  | 'SPLIT_COVERAGE_UNVERIFIED'
+  | 'SPLIT_CONFLICT'
+  | 'STALE_PRICE_EXCEEDED'
+  | 'PENDING_RETRY'
+
+/** 同一个标的、同一个原因的连续日期会被后端折成一段 */
+export interface SnapshotValuationIssue {
+  /** 股票代码，或期权的 21 字符 OCC 代码 */
+  symbol: string
+  assetClass: AssetClass
+  reason: SnapshotValuationIssueReason
+  from: string
+  /** 含当天；与 from 相同表示只影响一天 */
+  to: string
+  /** 后端给的具体情况，含标的、日期或供应商报错 */
+  detail: string
+  /** 后端给的操作建议，直接可展示 */
+  action: string
+  /** 系统会自己重试，用户不需要动手 */
+  retryable: boolean
+}
+
+/** 用户为某个合约某一天补录的真实收盘价 */
+export interface ManualHistoricalPrice {
+  symbol: string
+  date: string
+  close: number
+  note: string | null
+  createdAt: string
+  updatedAt: string
+}
+
 export interface SnapshotSeries {
   items: DailySnapshot[]
   /**
@@ -393,6 +440,11 @@ export interface SnapshotSeries {
   benchmarkReturnType: 'PRICE_RETURN'
   rangeReturns: RangeReturns
   twr: TwrResult
+  /**
+   * 逐标的、逐段的估值问题。空数组表示没有已诊断的问题——但不等于没有问题，
+   * 老快照可能还没生成诊断，那时看 coverage.valuationIssuesPendingFrom。
+   */
+  valuationIssues: SnapshotValuationIssue[]
   coverage: {
     from: string | null
     to: string | null
@@ -410,6 +462,13 @@ export interface SnapshotSeries {
     recordedFrom: string | null
     /** 参与 TWR 与区间收益计算的快照起点，不受请求区间裁剪 */
     calculationFrom: string | null
+    /**
+     * 从这天起有缺价快照还没生成逐标的诊断，后端正在补算。
+     * 这段时间 valuationIssues 会比实际问题少，不能据此说「没有问题」。
+     */
+    valuationIssuesPendingFrom: string | null
+    /** 从这天起有行情抓取失败正在排队重试 */
+    marketDataRetryFrom: string | null
     benchmarks: Record<BenchmarkSymbol, BenchmarkCoverage>
   }
 }

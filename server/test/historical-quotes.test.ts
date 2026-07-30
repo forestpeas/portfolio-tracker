@@ -2,9 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   fetchHistoricalPrices,
+  massiveOptionTicker,
   nasdaqRows,
+  parseMassiveOptionAggregates,
   parseNasdaqHistoricalRows,
 } from '../src/services/historical-quotes.ts'
+import {
+  massiveRetryAfterMs,
+  resetMassiveClientForTests,
+} from '../src/services/massive-client.ts'
 
 const TODAY_UTC = new Date().toISOString().slice(0, 10)
 
@@ -168,5 +174,103 @@ test('Nasdaq 错标、截断或全畸形响应视为可重试协议失败', asyn
       /错误标的|请求上限|无法解析/,
     )
     t.mock.restoreAll()
+  }
+})
+
+test('OCC 代码转换为合约级 provider ticker，保留根代码并移除填充空格', () => {
+  assert.equal(massiveOptionTicker('CRCL  251205P00065000'), 'O:CRCL251205P00065000')
+  assert.throws(() => massiveOptionTicker('CRCL'), /OCC/)
+})
+
+test('期权日线只接受匹配合约的未复权真实收盘价', () => {
+  const symbol = 'CRCL  251205P00065000'
+  assert.deepEqual(parseMassiveOptionAggregates(symbol, {
+    ticker: 'O:CRCL251205P00065000',
+    adjusted: false,
+    status: 'OK',
+    resultsCount: 2,
+    results: [
+      { c: 4.5, t: Date.parse('2025-12-01T05:00:00Z') },
+      { c: 5.25, t: Date.parse('2025-12-02T05:00:00Z') },
+    ],
+  }, '2025-12-01', '2025-12-02'), [
+    {
+      symbol,
+      date: '2025-12-01',
+      close: 4.5,
+      source: 'massive',
+      priceBasis: 'RAW',
+      adjustedThrough: null,
+    },
+    {
+      symbol,
+      date: '2025-12-02',
+      close: 5.25,
+      source: 'massive',
+      priceBasis: 'RAW',
+      adjustedThrough: null,
+    },
+  ])
+  assert.throws(
+    () => parseMassiveOptionAggregates(symbol, {
+      ticker: 'O:OTHER251205P00065000', adjusted: false, status: 'OK', results: [],
+    }, '2025-12-01', '2025-12-02'),
+    /错误合约/,
+  )
+  assert.throws(
+    () => parseMassiveOptionAggregates(symbol, {
+      ticker: 'O:CRCL251205P00065000', adjusted: true, status: 'OK', results: [],
+    }, '2025-12-01', '2025-12-02'),
+    /未复权/,
+  )
+})
+
+test('Massive 限流等待时间支持秒数、HTTP 日期和缺省回退', () => {
+  const now = Date.parse('2026-07-30T12:00:00Z')
+  assert.equal(massiveRetryAfterMs(new Headers({ 'Retry-After': '15' }), now), 15_000)
+  assert.equal(massiveRetryAfterMs(
+    new Headers({ 'Retry-After': 'Thu, 30 Jul 2026 12:00:20 GMT' }),
+    now,
+  ), 20_000)
+  assert.equal(massiveRetryAfterMs(new Headers(), now), 60_000)
+  assert.equal(massiveRetryAfterMs(new Headers({ 'Retry-After': 'invalid' }), now), 60_000)
+})
+
+test('期权日线遇到 429 时按响应头退避后重试', async (t) => {
+  const previousKey = process.env.MASSIVE_API_KEY
+  process.env.MASSIVE_API_KEY = 'test-key'
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    if (calls === 1) {
+      return Response.json({ error: 'rate limited' }, {
+        status: 429,
+        headers: { 'Retry-After': '0' },
+      })
+    }
+    return Response.json({
+      ticker: 'O:CRCL251205P00065000',
+      adjusted: false,
+      status: 'OK',
+      resultsCount: 1,
+      results: [{ c: 4.5, t: Date.parse('2025-12-01T05:00:00Z') }],
+    })
+  })
+
+  try {
+    const prices = await fetchHistoricalPrices(
+      'CRCL  251205P00065000',
+      'OPTION',
+      '2025-12-01',
+      '2025-12-01',
+    )
+    assert.equal(calls, 2)
+    assert.deepEqual(prices.map(({ date, close }) => ({ date, close })), [
+      { date: '2025-12-01', close: 4.5 },
+    ])
+  } finally {
+    resetMassiveClientForTests()
+    if (previousKey === undefined) delete process.env.MASSIVE_API_KEY
+    else process.env.MASSIVE_API_KEY = previousKey
   }
 })

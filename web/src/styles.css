@@ -2552,3 +2552,201 @@ tbody td:first-child .tx-cell {
   }
 }
 
+/* --- 估值问题 ---
+ *
+ * 每一条都是「哪只标的、哪几天、为什么、怎么办」四段话。用 <li> 卡片而不是表格：
+ * 解释和操作建议是整句，表格单元格里会挤成一列断行，窄屏更是没法看。
+ *
+ * 卡片之间靠底色和分隔线区分，不靠颜色区分状态——状态由右上角的文字标签承担，
+ * 灰度和色觉障碍下同样读得出来。 */
+.issue-list {
+  list-style: none;
+  margin: var(--s-6) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+.issue {
+  padding: var(--s-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+}
+
+.issue__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+  margin-bottom: var(--s-5);
+}
+
+/* 标的名是这一条的主语，比周围重一档。期权翻成可读合约名后会有二十来个字符，
+ * 窄屏要能断行，所以不设 nowrap。 */
+.issue__symbol {
+  font-size: var(--t-base);
+  font-weight: 600;
+  color: var(--text);
+  margin-right: var(--s-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.issue__range {
+  margin: 0 0 var(--s-5);
+  font-size: var(--t-small);
+  color: var(--text-dim);
+}
+
+/* 三段说明按「这类问题是什么 → 这次具体是什么 → 该做什么」由弱到强排。
+ * 通用解释最长也最不紧急，压到最轻的一档，让眼睛能直接跳到下面两句。 */
+.issue__explain {
+  margin: 0 0 var(--s-4);
+  font-size: var(--t-micro);
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+
+.issue__detail {
+  margin: 0 0 var(--s-4);
+  font-size: var(--t-small);
+  line-height: 1.55;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.issue__action {
+  margin: 0;
+  font-size: var(--t-small);
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.issue__action-lead {
+  font-weight: 600;
+  margin-right: var(--s-2);
+}
+
+/* 自动重试的那条：整句压成中性弱色。它说的是「你什么都不用做」，
+ * 摆成和「建议操作」一样的强度，用户还是会去找该点哪里。 */
+.issue__action--auto {
+  color: var(--text-faint);
+}
+
+.issue__fix {
+  margin-top: var(--s-5);
+  /* 合约名进按钮后有二十来个字符，窄屏让它断行而不是把卡片撑破 */
+  white-space: normal;
+  text-align: left;
+}
+
+/* 资产类型：纯分类，不是状态，走最轻的中性描边档，别跟右边的状态标签抢 */
+.tag--asset {
+  background: transparent;
+  color: var(--text-faint);
+  border: 1px solid var(--border);
+  font-weight: 500;
+}
+
+/* 卡住了、要人处理：同 tag--expired 的实心橙档——「现在该动手」。
+ * 不用红：这不是亏损也不是删除，红在本产品里被涨跌占死。 */
+.tag--blocked {
+  background: var(--warn);
+  color: var(--warn-fg);
+  border: 1px solid var(--warn);
+}
+
+/* 系统自己会处理：同一个橙色系但退到描边档（同 tag--expiring 与 tag--expired 的分法）。
+ * 它仍然是「这条数据不完整」，但不需要用户做任何事，不该和真正卡住的那档一样跳。 */
+.tag--retrying {
+  background: var(--tint-warn);
+  color: var(--warn-text);
+  border: 1px solid var(--tint-warn-border);
+}
+
+/* 重算入口和它的说明。按钮单独一行时孤零零的，旁边那句解释「为什么现在要点它」 */
+.issue-list__foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-5);
+  margin-top: var(--s-6);
+  padding-top: var(--s-6);
+  border-top: 1px solid var(--border);
+}
+
+.issue-list__foot-note {
+  font-size: var(--t-micro);
+  color: var(--text-faint);
+}
+
+/* 卡片开头的引导语，和末尾的补充说明用的是同一个 .card__note，
+ * 但位置相反——它在内容前面，所以上边距要去掉、下边距要补上。 */
+.card__note--lead {
+  margin: 0 0 var(--s-6);
+}
+
+/* --- 手工补录的历史价 --- */
+
+/* 弹窗里的次级分组标题。比 modal__title 轻一档：它分的是同一件事的两个部分
+ * （填一条 / 看已填的），不是两件事。 */
+.modal__section {
+  margin: var(--s-8) 0 var(--s-5);
+  padding-top: var(--s-6);
+  border-top: 1px solid var(--border);
+  font-size: var(--t-small);
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.manual-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 日期 · 价格 · 备注 · 删除。备注吃掉剩余宽度并允许收缩到 0——
+ * 它是四列里唯一可有可无的，挤的时候该让的是它。 */
+.manual-history__row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-5);
+  padding: var(--s-4) 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--t-small);
+}
+
+.manual-history__row:last-child {
+  border-bottom: 0;
+}
+
+.manual-history__price {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.manual-history__note {
+  color: var(--text-faint);
+  font-size: var(--t-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  /* 窄屏把删除按钮提到第一行右端，备注独占第二行整行：
+   * 四列挤在 320px 里，备注会被压到只剩两三个字加一个省略号。 */
+  .manual-history__row {
+    grid-template-columns: auto auto minmax(0, 1fr);
+    row-gap: var(--s-2);
+  }
+  .manual-history__note {
+    grid-column: 1 / -1;
+    white-space: normal;
+  }
+}
