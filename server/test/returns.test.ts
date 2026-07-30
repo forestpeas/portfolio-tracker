@@ -237,6 +237,48 @@ test('普通买入缺少资金来源时，期末资产不完整且不输出伪�
   assert.equal(returns.xirrUnavailable, 'INCOMPLETE_ASSETS')
 })
 
+test('融资账户允许负现金，并把融资款作为负债计入净资产', () => {
+  const transactions = [
+    tx({ type: 'BUY', quantity: 10, price: 100, platformId: 2 }),
+  ]
+  const led = computeCashLedger(transactions, [], {
+    marginAccountPlatformIds: new Set([2]),
+  })
+
+  assert.equal(led.tracked, true)
+  assert.deepEqual([...led.trackedPlatforms], [2])
+  close(led.balance, -1000)
+
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map([['AAPL', quote('AAPL', 110)]]),
+    platformNames: new Map([[2, '融资账户']]),
+    instrumentNames: new Map(),
+    cash: led,
+  })
+
+  close(result.summary.marketValue, 1100)
+  close(result.summary.cashBalance, -1000)
+  close(result.summary.totalAssets, 100)
+  assert.equal(result.summary.cashTracked, true)
+})
+
+test('融资类型只作用于指定平台，不能掩盖现金账户的资金缺口', () => {
+  const led = computeCashLedger(
+    [
+      tx({ type: 'BUY', quantity: 1, price: 100, platformId: 1 }),
+      tx({ type: 'BUY', quantity: 1, price: 100, platformId: 2 }),
+    ],
+    [],
+    { marginAccountPlatformIds: new Set([2]) },
+  )
+
+  assert.equal(led.tracked, false)
+  assert.equal(led.trackedPlatforms.has(1), false)
+  assert.equal(led.trackedPlatforms.has(2), true)
+})
+
+
 test('某个平台有入金不能掩盖另一个平台缺少资金来源', () => {
   const led = computeCashLedger(
     [tx({ type: 'BUY', quantity: 1, price: 100, platformId: 2 })],
@@ -492,13 +534,32 @@ test('出金也计入 XIRR：中途取走的钱是拿回来的回报', () => {
   close(withdrawn.netContribution, 40_000)
 })
 
-test('TWR 暂时恒为 null（依赖每日净值序列）', () => {
+test('没有每日净值结果时 TWR 保持 null，传入后原样进入收益概览', () => {
   const r = computeReturns({
     cashFlows: [cash({ type: 'DEPOSIT', amount: 1000, date: '2025-01-01' })],
     endingValue: 1200,
     asOf: AS_OF,
   })
   assert.equal(r.twr, null)
+  assert.equal(r.twrUnavailable, null)
+  const withTwr = computeReturns({
+    cashFlows: [cash({ type: 'DEPOSIT', amount: 1000, date: '2025-01-01' })],
+    endingValue: 1200,
+    asOf: AS_OF,
+    twr: 0.15,
+  })
+  assert.equal(withTwr.twr, 0.15)
+  assert.equal(withTwr.twrUnavailable, null)
+
+  const pending = computeReturns({
+    cashFlows: [cash({ type: 'DEPOSIT', amount: 1000, date: '2025-01-01' })],
+    endingValue: 1200,
+    asOf: AS_OF,
+    twr: null,
+    twrUnavailable: 'PENDING_REBUILD',
+  })
+  assert.equal(pending.twr, null)
+  assert.equal(pending.twrUnavailable, 'PENDING_REBUILD')
 })
 
 // ---------------------------------------------------------------------------
@@ -621,3 +682,98 @@ test('只有现金、没有持仓的平台也要出现在分布里', () => {
   close(tiger.totalAssets, 5000)
   close(result.summary.totalAssets, 5000)
 })
+
+/*
+ * 混合账户：一个现金平台缺记录，一个融资平台欠着真实的钱。
+ *
+ * 这两件事必须分开处理。早先只要有任何一个平台不可信，整本账就一起丢——
+ * 全是现金账户时那只是偏保守（丢掉的是「可能更多的钱」），但融资平台的负现金
+ * 是一笔已经确认的欠款，跟着一起被丢掉，总资产反而会**高估**。
+ * 宁可少算资产，也不能少算负债。
+ */
+test('部分平台缺记录时，可信平台的现金照常计入，融资负债不被抹掉', () => {
+  const transactions = [
+    tx({ type: 'BUY', quantity: 1, price: 500, platformId: 1 }),
+    tx({ type: 'BUY', quantity: 10, price: 100, platformId: 2 }),
+  ]
+  const led = computeCashLedger(transactions, [], {
+    marginAccountPlatformIds: new Set([2]),
+  })
+  assert.equal(led.tracked, false, '现金平台 1 确实缺记录')
+  assert.deepEqual([...led.trackedPlatforms], [2], '融资平台 2 的负现金是可信的')
+
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map([['AAPL', quote('AAPL', 100)]]),
+    platformNames: new Map([[1, '现金账户'], [2, '融资账户']]),
+    instrumentNames: new Map(),
+    cash: led,
+  })
+
+  close(result.summary.marketValue, 1100, 0.005, '11 股 × 100')
+  close(
+    result.summary.cashBalance,
+    -1000,
+    0.005,
+    '只采信平台 2 的 −1000，不含平台 1 那段未知的 −500',
+  )
+  close(
+    result.summary.totalAssets,
+    100,
+    0.005,
+    '欠券商的 1000 必须留在总资产里；丢掉它会变成 1100，把负债藏起来',
+  )
+  assert.equal(result.summary.cashTracked, false, '整体仍不完整')
+  assert.equal(result.summary.cashPartial, true, '但不是完全不可信，前端据此标「部分」')
+
+  const margin = result.platforms.find((p) => p.platformName === '融资账户')!
+  close(margin.cashBalance, -1000)
+  close(margin.totalAssets, 0, 0.005, '市值 1000 − 融资 1000')
+  assert.equal(margin.cashTracked, true)
+
+  const cashAccount = result.platforms.find((p) => p.platformName === '现金账户')!
+  close(cashAccount.cashBalance, 0, 0.005, '未知不等于 0，靠 cashTracked 区分')
+  assert.equal(cashAccount.cashTracked, false, '界面据此显示「未录全」而不是 $0.00')
+})
+
+test('一个平台都不可信时，退回总市值而不是摆出半条等式', () => {
+  const transactions = [
+    tx({ type: 'BUY', quantity: 1, price: 500, platformId: 1 }),
+    tx({ type: 'BUY', quantity: 1, price: 300, platformId: 2 }),
+  ]
+  const led = computeCashLedger(transactions, [])
+
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map([['AAPL', quote('AAPL', 400)]]),
+    platformNames: new Map([[1, '富途'], [2, '老虎']]),
+    instrumentNames: new Map(),
+    cash: led,
+  })
+
+  close(result.summary.cashBalance, 0)
+  close(result.summary.totalAssets, 800, 0.005, '2 股 × 400，现金完全不计入')
+  assert.equal(result.summary.cashTracked, false)
+  assert.equal(result.summary.cashPartial, false, '没有任何一段现金可采信')
+})
+
+test('全部平台可信时 cashPartial 为 false，总资产是完整的', () => {
+  const transactions = [tx({ type: 'BUY', quantity: 10, price: 100, platformId: 1 })]
+  const led = computeCashLedger(transactions, [
+    cash({ type: 'DEPOSIT', amount: 3000, platformId: 1 }),
+  ])
+
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map([['AAPL', quote('AAPL', 120)]]),
+    platformNames: new Map([[1, '富途']]),
+    instrumentNames: new Map(),
+    cash: led,
+  })
+
+  assert.equal(result.summary.cashTracked, true)
+  assert.equal(result.summary.cashPartial, false, '完整与部分互斥，不能同时为 true')
+  close(result.summary.cashBalance, 2000)
+  close(result.summary.totalAssets, 3200)
+})
+

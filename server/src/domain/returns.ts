@@ -14,8 +14,8 @@ import { roundMoney, safeDiv } from '../util/num.js'
  * 和年底投 10 万赚 1 万，简单收益率都是 10%，但前者年化 10%、后者年化接近 120%。
  * XIRR 把每笔钱「在账户里待了多久」算进去，才是真实的资金回报率。
  *
- * XIRR 衡量的是「我的钱赚了多少」，受入金时点影响；它不衡量选股能力——
- * 那需要 TWR（时间加权收益率），而 TWR 需要每日净值序列，本模块拿不到。
+ * XIRR 衡量的是「我的钱赚了多少」，受入金时点影响；TWR 衡量剔除外部投入
+ * 时点后的组合表现，由每日净值模块计算后传入这里一起返回。
  */
 
 /** 计算现金所需的最小流水信息 */
@@ -49,12 +49,17 @@ export interface CashLedger {
   dividend: number
   /** 净入金 = 入金 − 出金 */
   netContribution: number
-  /** 是否能从已录流水完整重建现金；任一平台曾出现无来源的现金支出时为 false */
+  /** 是否能从已录流水完整重建现金；现金账户曾出现无来源的支出时为 false。 */
   tracked: boolean
   /** 各平台余额 */
   byPlatform: Map<number, number>
   /** 能从已录流水完整重建现金的平台。 */
   trackedPlatforms: Set<number>
+}
+
+export interface ComputeCashLedgerOptions {
+  /** 融资账户以负现金表示负债，不据此推断缺少入金或期初余额。 */
+  marginAccountPlatformIds?: ReadonlySet<number>
 }
 
 function emptyLedger(): CashLedger {
@@ -85,12 +90,14 @@ function emptyLedger(): CashLedger {
 export function computeCashLedger(
   transactions: readonly LotInput[],
   cashFlows: readonly CashFlowInput[],
+  options: ComputeCashLedgerOptions = {},
 ): CashLedger {
   const led = emptyLedger()
   // 不能用「有没有现金流水」来判断余额是否可靠：股权激励卖出后的所得是已知现金，
   // 即使从未入金也能继续跟踪；反过来，在 A 平台录过入金不能替 B 平台一笔无来源的
-  // 买入背书。按平台、按日期重放已知现金，只要任一支出曾把余额打到 0 以下，就说明
-  // 还缺一笔入金或期初余额，之后的卖出也不能把这段缺口“洗白”。
+  // 买入背书。按平台、按日期重放已知现金；现金账户一旦被支出打到 0 以下，就说明
+  // 还缺一笔入金或期初余额，之后的卖出不能把缺口“洗白”。融资账户允许负现金，
+  // 负数代表欠券商的融资款，仍属于可追溯的净资产组成。
   type CashEvent = { platformId: number; date: string; delta: number; order: number }
   const events: CashEvent[] = []
   const knownPlatforms = new Set<number>()
@@ -129,10 +136,13 @@ export function computeCashLedger(
 
   const replayBalance = new Map<number, number>()
   const untrackedPlatforms = new Set<number>()
+  const marginAccounts = options.marginAccountPlatformIds ?? new Set<number>()
   for (const event of events) {
     const next = (replayBalance.get(event.platformId) ?? 0) + event.delta
     replayBalance.set(event.platformId, next)
-    if (next < -0.005) untrackedPlatforms.add(event.platformId)
+    if (next < -0.005 && !marginAccounts.has(event.platformId)) {
+      untrackedPlatforms.add(event.platformId)
+    }
   }
   const platforms = knownPlatforms
   for (const platformId of platforms) {
@@ -368,11 +378,10 @@ export interface ReturnsResult {
   firstFlowDate: string | null
   /** 期末估值日 */
   asOf: string
-  /**
-   * TWR（时间加权收益率）暂缺：需要每日净值序列，本系统还没有。
-   * 字段先占位，前端据此说明「为什么这里是空的」，而不是假装没这回事。
-   */
-  twr: null
+  /** 日频时间加权收益率，剔除入金、出金与股权激励的时点影响。 */
+  twr: number | null
+  /** TWR 为 null 时的原因；重建尚未完成与数据本身不完整需要区别展示。 */
+  twrUnavailable: string | null
 }
 
 export interface ComputeReturnsInput {
@@ -384,6 +393,9 @@ export interface ComputeReturnsInput {
   /** 现金和持仓市值是否完整；false 时不输出看似精确的收益数字。默认 true。 */
   endingValueReliable?: boolean
   asOf: string
+  /** 由可靠的每日净值序列计算；没有足够快照时保持 null。 */
+  twr?: number | null
+  twrUnavailable?: string | null
 }
 
 /**
@@ -394,7 +406,15 @@ export interface ComputeReturnsInput {
  * 而是回报本身的一部分，已经体现在期末总资产里了。把它们也当现金流会重复计算。
  */
 export function computeReturns(input: ComputeReturnsInput): ReturnsResult {
-  const { cashFlows, equityAwards = [], endingValue, endingValueReliable = true, asOf } = input
+  const {
+    cashFlows,
+    equityAwards = [],
+    endingValue,
+    endingValueReliable = true,
+    asOf,
+    twr = null,
+    twrUnavailable = null,
+  } = input
   const external = cashFlows.filter((f) => f.type === 'DEPOSIT' || f.type === 'WITHDRAW')
   const awards = equityAwards.filter((t) => t.type === 'EQUITY_AWARD')
 
@@ -435,7 +455,8 @@ export function computeReturns(input: ComputeReturnsInput): ReturnsResult {
     flowCount: external.length + awards.length,
     firstFlowDate,
     asOf,
-    twr: null,
+    twr,
+    twrUnavailable,
   }
 
   if (external.length === 0 && awards.length === 0) return base

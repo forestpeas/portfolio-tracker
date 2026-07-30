@@ -17,8 +17,8 @@ export interface AggregateInput {
   platformNames: ReadonlyMap<number, string>
   instrumentNames: ReadonlyMap<string, string | null>
   /**
-   * 现金账本。不传、或已录流水不足以重建现金（tracked = false）时，
-   * 按「没有现金」处理，总资产退化为持仓市值——理由见 aggregate() 内的说明。
+   * 现金账本。逐平台采信：能从已录流水完整重建现金的平台按真实余额计入，
+   * 其余平台的现金按未知处理——理由见 aggregate() 内的说明。
    */
   cash?: CashLedger
 }
@@ -151,6 +151,29 @@ function toPlatformHolding(
 }
 
 /**
+ * 只保留能完整重建现金的平台，余额按这些平台重新加总。
+ *
+ * 不能直接沿用 led.balance：那是整本账的净额，含着不可信平台的那一段。
+ * 账本里的分项（入金、买入支出……）是全局口径，这里不动它们——
+ * 资金页要靠它们展示「已录流水的全貌」，与「哪些平台的余额可信」是两个问题。
+ * 一个平台都不可信时返回 undefined，等价于「没有现金信息」。
+ */
+function partialLedger(led: CashLedger | undefined): CashLedger | undefined {
+  if (!led) return undefined
+  if (led.tracked) return led
+  if (led.trackedPlatforms.size === 0) return undefined
+
+  const byPlatform = new Map<number, number>()
+  for (const [platformId, balance] of led.byPlatform) {
+    if (led.trackedPlatforms.has(platformId)) byPlatform.set(platformId, balance)
+  }
+  if (byPlatform.size === 0) return undefined
+
+  const balance = roundMoney([...byPlatform.values()].reduce((sum, v) => sum + v, 0))
+  return { ...led, balance, byPlatform }
+}
+
+/**
  * 把 (symbol, platform) 维度的持仓按 symbol 合并，套上行情算出市值与盈亏。
  *
  * 跨平台合并时均价按总成本/总数量/乘数重算——同一标的在不同平台的买入成本不同，
@@ -160,13 +183,19 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
   const { lots, quotes, platformNames, instrumentNames } = input
 
   /*
-   * 已录流水不足以覆盖历史现金支出时，账本算出来的「余额」只是流水净额，
-   * 不代表账上真有那么多现金——只是仍缺入金或期初余额记录。
-   * 拿它去加总资产，会把总资产砍成浮动盈亏，首页那个最大的数字直接错掉。
-   * 所以此时整个现金账本按「不存在」处理，总资产退化为持仓市值。
-   * 资金页会另行提示补上资金来源，才能对得上券商账户。
+   * 现金逐平台采信，不是全有或全无。
+   *
+   * 某个平台的已录流水不足以覆盖它的历史支出时，账本算出来的「余额」只是流水净额，
+   * 不代表账上真有那么多现金——只是仍缺入金或期初余额记录。拿它去加总资产，
+   * 会把总资产砍成浮动盈亏，首页那个最大的数字直接错掉。所以这类平台的现金按未知处理。
+   *
+   * 但这个判断是按平台下的：一个平台缺记录，不影响另一个平台的现金是否可信。
+   * 早先这里是整本账一起丢——全是现金账户时那只是偏保守，丢掉的是「可能更多的钱」；
+   * 融资账户出现后就不成立了：融资平台的负现金是一笔已经确认的欠款，
+   * 跟着别的平台的缺口一起被丢掉，总资产反而会**高估**，把欠券商的钱藏起来。
+   * 宁可少算资产，也不能少算负债。
    */
-  const cash = input.cash?.tracked ? input.cash : undefined
+  const cash = partialLedger(input.cash)
   const coverageByLot = allocateCoverage(lots, input.cash)
 
   const bySymbol = new Map<string, Lot[]>()
@@ -328,6 +357,8 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     cashBalance,
     totalAssets: roundMoney(totalMarketValue + cashBalance),
     cashTracked: input.cash?.tracked ?? false,
+    // 有平台可信、但不是全部：总资产含着这些平台的现金，缺的是其余平台还没录的部分
+    cashPartial: (input.cash?.tracked ?? false) === false && cash !== undefined,
     holdingCount: open.length,
     hasMissingPrice: open.some((h) => h.price === null),
   }
@@ -336,6 +367,7 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     [...open, ...closed],
     platformNames,
     cash,
+    input.cash,
   )
 
   const fetchedTimes = [...quotes.values()]
@@ -350,6 +382,8 @@ function buildPlatformBreakdown(
   holdings: readonly Holding[],
   platformNames: ReadonlyMap<number, string>,
   cash?: CashLedger,
+  /** 未经过滤的账本，用来区分「这个平台没有现金」和「这个平台的现金还不可信」 */
+  fullCash?: CashLedger,
 ): PlatformBreakdown[] {
   const acc = new Map<number, PlatformBreakdown>()
   const marketExposure = new Map<number, number>()
@@ -363,6 +397,7 @@ function buildPlatformBreakdown(
     realizedPnl: 0,
     dividendIncome: 0,
     cashBalance: 0,
+    cashTracked: true,
     totalAssets: 0,
     weight: null,
     holdingCount: 0,
@@ -405,6 +440,18 @@ function buildPlatformBreakdown(
       acc.set(id, entry)
     }
     entry.cashBalance = balance
+  }
+
+  // 现金不可信的平台标出来。它的 cashBalance 停在 0，但那是「还不知道」而不是
+  // 「真的没有」——界面靠这个标记把两者分开说，否则一列 $0.00 看起来都一样。
+  for (const id of fullCash?.byPlatform.keys() ?? []) {
+    if (fullCash?.trackedPlatforms.has(id)) continue
+    let entry = acc.get(id)
+    if (!entry) {
+      entry = { ...blank(id, platformNames.get(id) ?? `#${id}`), weight: 0 }
+      acc.set(id, entry)
+    }
+    entry.cashTracked = false
   }
 
   const totalMarketExposure = [...marketExposure.values()].reduce((sum, value) => sum + value, 0)

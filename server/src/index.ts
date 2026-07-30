@@ -8,6 +8,8 @@ import { platformsRouter } from './routes/platforms.js'
 import { portfolioRouter } from './routes/portfolio.js'
 import { quotesRouter, symbolsRouter } from './routes/quotes.js'
 import { transactionsRouter } from './routes/transactions.js'
+import { snapshotsRouter } from './routes/snapshots.js'
+import { queueTodaySnapshot } from './services/snapshots.js'
 import { HttpError } from './util/http-error.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -28,6 +30,7 @@ app.use('/api/cash-flows', cashFlowsRouter)
 app.use('/api/portfolio', portfolioRouter)
 app.use('/api/quotes', quotesRouter)
 app.use('/api/symbols', symbolsRouter)
+app.use('/api/snapshots', snapshotsRouter)
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: '接口不存在' })
@@ -56,4 +59,5 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 app.listen(PORT, () => {
   console.log(`[server] 已启动 http://localhost:${PORT}`)
   console.log(`[server] 数据文件 ${dbPath}`)
+  queueTodaySnapshot()
 })

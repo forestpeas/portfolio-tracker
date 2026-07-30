@@ -550,6 +550,26 @@ a:focus-visible {
 .overview__label {
   font-size: var(--t-small);
   color: var(--text-faint);
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+}
+
+/* 给标题限定口径：这个总资产只含已录到的现金，还有平台没录全。
+ *
+ * 挂在标签上而不是做成一条独立提示：它修饰的就是「总资产」这三个字，
+ * 隔开之后读者得自己把两处对应起来。走 --warn 的描边档而不是实心——
+ * 这是一句限定语，不是要你现在就去处理的告警，和「行情过期」同级。 */
+.overview__qualifier {
+  font-size: var(--t-micro);
+  font-weight: 500;
+  padding: var(--s-1) var(--s-3);
+  border-radius: var(--radius-xs);
+  background: var(--tint-warn);
+  color: var(--warn-text);
+  border: 1px solid var(--tint-warn-border);
+  white-space: nowrap;
 }
 
 /* 总市值：全页最大的数字，其余一切都是它的注解 */
@@ -1414,6 +1434,114 @@ select {
   clear: both;
 }
 
+/* 一组互斥选项，且选项之间的差别必须解释才成立。
+ *
+ * 用 radio 而不是 select 或开关：这两个选项的区别全在解释文字里，
+ * 而 <option> 里塞不下解释——收起来之后用户只看得到「现金账户 / 融资账户」
+ * 两个词，得先猜出差别才敢选。摊开来两段说明同时可见，才是一次有依据的选择。
+ *
+ * 用原生 radio 而不是自绘：方向键在组内切换、Tab 跳过未选中项、读屏器报
+ * 「n 之 m」这些都是免费的，自绘要一条条补回来，而且总会漏。 */
+.choice-field {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.choice-field__legend {
+  padding: 0;
+  margin-bottom: var(--s-4);
+}
+
+.choice-group {
+  display: grid;
+  gap: var(--s-4);
+}
+
+.choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--s-2) var(--s-4);
+  align-items: baseline;
+  padding: var(--s-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.choice:hover {
+  border-color: var(--text-faint);
+}
+
+/* 选中态走亮度而不是色相：蓝在本产品里专指分红与焦点，
+ * 借过来会让「当前选的是哪个」和「哪个数是分红」共用一个信号。
+ * 底色 + 描边 + 圆点三重表达，不单靠颜色。 */
+.choice--on {
+  background: var(--bg-active);
+  border-color: var(--text-faint);
+}
+
+/* 焦点环给整张卡，不只给那个 15px 的圆点——卡片是点击目标，
+ * 键盘用户要知道方向键会选中哪一整块。
+ *
+ * 卡片接管焦点环之后才能摘掉圆点自己那个，否则是两层套着的环；
+ * 不支持 :has() 的浏览器进不来这个块，圆点保留全局 :focus-visible 的环，
+ * 退化成「环画在圆点上」而不是「没有环」。 */
+@supports selector(:has(*)) {
+  .choice:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .choice__radio:focus-visible {
+    outline: none;
+  }
+}
+
+/* 全局 input 规则会给它 width:100%、内边距和聚焦时的光晕，radio 得逐条免掉 */
+.choice__radio {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  appearance: auto;
+  -webkit-appearance: radio;
+  accent-color: var(--text);
+  /* baseline 对齐时圆点会浮在标题文字的基线上，压回文字中线 */
+  transform: translateY(2px);
+  cursor: pointer;
+}
+
+.choice__radio:focus {
+  background: none;
+  box-shadow: none;
+}
+
+.choice__title {
+  font-size: var(--t-body);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.choice__desc {
+  grid-column: 2;
+  font-size: var(--t-micro);
+  color: var(--text-faint);
+  line-height: 1.5;
+}
+
+/* fieldset 不是 .field 那个 flex 列，跟随其后的说明得自己撑开间距 */
+.choice-field .field__hint {
+  display: block;
+  margin-top: var(--s-4);
+}
+
 .toolbar {
   display: flex;
   gap: var(--s-5);
@@ -1783,6 +1911,40 @@ select {
   font-weight: 500;
 }
 
+/* 平台的账户类型。
+ *
+ * 两档都是中性色。融资账户不是错误也不是风险——它只是另一套记账口径，
+ * 涂成橙或红会把「这个账户能融资」读成「这个账户出事了」，而用户什么都不用做。
+ * 靠实心 / 描边分主次：现金账户是默认口径，多数行都是它，压到最轻的一档；
+ * 融资账户是用户特地改过的设置，值得在一列里跳出来（同 tag--cash-principal
+ * 与 tag--cash-minor 的分法）。
+ *
+ * 默认那档也照样渲染，不省：这一列上「没有标签」和「还没加载出来」长得一样，
+ * 而这个标签的全部意义就是让用户不开弹窗也能确认口径。 */
+.tag--account-cash {
+  background: transparent;
+  color: var(--text-faint);
+  border: 1px solid var(--border);
+  font-weight: 500;
+}
+
+.tag--account-margin {
+  background: var(--bg-active);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  font-weight: 600;
+}
+
+/* 数值位上的「还不知道」。用文字而不是 $0.00 或 —：
+ * 前者和真的空账户长得一样，后者读成「没有这一项」，而实情是有但还没录全。
+ * 走 --font-sans：它不是数字，混在等宽数字列里对齐反而显得像个数。 */
+.cell-unknown {
+  font-family: var(--font-sans);
+  font-size: var(--t-micro);
+  color: var(--warn-text);
+  cursor: help;
+}
+
 /* 数量输入框 + 右侧「填入」快捷按钮 */
 .input-with-action {
   display: flex;
@@ -2136,3 +2298,257 @@ tbody td:first-child .tx-cell {
     opacity: 1;
   }
 }
+
+/* --- 收益曲线 ---
+ *
+ * 曲线一律走中性色。红绿是涨跌方向（将来会整体翻转），蓝只归分红和焦点，
+ * 橙只归「这条数据要你处理」——给第三条线随便再挑一个色相，就会在别处
+ * 制造一次误读。所以：组合用 --solid（这一页最该看的那条），两条基准共用
+ * --bar 并靠线型区分。线型对色盲同样成立，色相不成立。
+ */
+.chart {
+  position: relative;
+}
+
+.chart__canvas {
+  display: block;
+  /* 图形本身能读，鼠标划过只是加一层精读；文字选中反而会在拖动时选到轴标签 */
+  user-select: none;
+  touch-action: pan-y;
+}
+
+.chart__canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.chart__line {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chart__line--primary {
+  stroke: var(--solid);
+  stroke-width: 2;
+}
+
+/* 基准是参照物不是主角，压细一档，让组合那条在重叠处仍读得出来 */
+.chart__line--benchmark {
+  stroke: var(--bar);
+  stroke-width: 1.5;
+}
+
+.chart__dot--primary {
+  fill: var(--solid);
+}
+
+.chart__dot--benchmark {
+  fill: var(--bar);
+}
+
+.chart__grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+/* 归一起点那条线是「赚还是亏」的分界，比普通网格重一档，
+ * 但仍是背景——用虚线而不是提亮，免得跟数据线抢。 */
+.chart__baseline {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.chart__axis {
+  fill: var(--text-faint);
+  font-size: var(--t-micro);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart__cursor {
+  stroke: var(--line-hint);
+  stroke-width: 1;
+}
+
+.chart__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-4) var(--s-6);
+  list-style: none;
+  margin: 0 0 var(--s-5);
+  padding: 0;
+  font-size: var(--t-micro);
+  color: var(--text-dim);
+}
+
+.chart__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.chart__swatch {
+  flex: none;
+  overflow: visible;
+}
+
+/* 读数浮层。跟随游标横向移动，纵向固定在顶部：让它追着数据点跑会在
+ * 曲线密集处不停跳动，反而更难读。 */
+.chart__tip {
+  position: absolute;
+  top: var(--s-9);
+  transform: translateX(var(--s-5));
+  min-width: 132px;
+  padding: var(--s-4) var(--s-5);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--t-micro);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.chart__tip--flip {
+  transform: translateX(calc(-100% - var(--s-5)));
+}
+
+.chart__tip-date {
+  color: var(--text-faint);
+  margin-bottom: var(--s-3);
+}
+
+.chart__tip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-6);
+}
+
+.chart__tip-row + .chart__tip-row {
+  margin-top: var(--s-2);
+}
+
+.chart__tip-name {
+  color: var(--text-dim);
+}
+
+.chart__tip-value {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 图上方那行说明与操作：口径说明靠左，重算按钮甩到右边 */
+.chart-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-5);
+  margin-bottom: var(--s-5);
+  flex-wrap: wrap;
+}
+
+.chart-head__note {
+  margin: 0;
+  font-size: var(--t-micro);
+  line-height: 1.55;
+  color: var(--text-faint);
+}
+
+/* 卡片标题在这一行里和按钮并排，底部那道间距由 .chart-head 统一给 */
+.chart-head__title {
+  margin: 0;
+}
+
+/* 区间快捷键。它们是同一组里的互斥选择，靠得紧一点才读得出「这是一组」 */
+.range-tabs {
+  display: flex;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+
+/* 同一张卡里连续摆几条说明时，段间距由 + 选择器给，不靠首段的上边距 */
+.card__note--stacked {
+  margin-top: 0;
+}
+
+.card__note--stacked + .card__note--stacked {
+  margin-top: var(--s-4);
+}
+
+/* 图占位：加载中和画不出来时都用它，保住高度，避免整页跳动 */
+.chart-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: var(--s-7);
+  min-height: 260px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+  color: var(--text-faint);
+  font-size: var(--t-body);
+  line-height: 1.6;
+}
+
+/* 总览页的曲线缩略图。它夹在总览面板和持仓明细之间，两侧间距跟着面板走 */
+.dashboard-curve {
+  margin-bottom: var(--s-6);
+}
+
+/* --- 区间收益 ---
+ *
+ * 五个区间等权并排。它们回答的是同一个问题的五个尺度，
+ * 谁也不比谁重要，所以不给任何一格加视觉权重。
+ */
+.range-returns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: var(--s-5);
+}
+
+.range-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  min-width: 0;
+}
+
+.range-cell__label {
+  font-size: var(--t-micro);
+  color: var(--text-faint);
+}
+
+.range-cell__value {
+  font-size: var(--t-lead);
+  font-weight: 600;
+}
+
+.range-cell__value--na {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: var(--t-body);
+  color: var(--text-faint);
+}
+
+/* 分析页：图占主位，右边一列放口径与数据状态 */
+.analysis-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  gap: var(--s-8);
+  align-items: start;
+}
+
+@media (max-width: 1060px) {
+  .analysis-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+

@@ -152,3 +152,16 @@ export function todayLocal(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+
+/**
+ * 日期加减天数，仍返回 YYYY-MM-DD。
+ *
+ * 走 UTC 而不是本地时区：这里只做「几天前」这种日历运算，用本地时区的话
+ * 夏令时切换当天会多出或少掉一小时，跨过零点就会整体错一天。
+ */
+export function shiftDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`)
+  if (Number.isNaN(d.getTime())) return date
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}

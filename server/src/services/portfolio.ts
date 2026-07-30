@@ -9,9 +9,21 @@ import { listPlatforms } from '../repo/platforms.js'
 import { allLotInputs, distinctSymbols, listTransactions } from '../repo/transactions.js'
 import { todayLocal } from '../util/date.js'
 import { getQuotes } from './quotes.js'
+import { currentTwr, queueTodaySnapshot } from './snapshots.js'
+import { invalidateDailySnapshotsFrom } from '../repo/daily-snapshots.js'
 
 function platformNameMap(): Map<number, string> {
   return new Map(listPlatforms().map((p) => [p.id, p.name]))
+}
+
+function marginPlatformIds(): Set<number> {
+  return new Set(listPlatforms().filter((p) => p.accountType === 'MARGIN').map((p) => p.id))
+}
+
+function cashLedger(transactions: ReturnType<typeof allLotInputs>) {
+  return computeCashLedger(transactions, allCashFlowInputs(), {
+    marginAccountPlatformIds: marginPlatformIds(),
+  })
 }
 
 /** 组合总览：读全量流水 → 算持仓 → 套行情 → 合上现金 → 聚合 */
@@ -20,20 +32,25 @@ export async function getPortfolio(opts: { refresh?: boolean } = {}): Promise<Po
   const lots = buildLots(transactions)
   const symbols = [...new Set(lots.map((l) => l.symbol))]
   const quotes = await getQuotes(symbols, { refresh: opts.refresh })
-  return aggregate({
+  const portfolio = aggregate({
     lots,
     quotes,
     platformNames: platformNameMap(),
     instrumentNames: nameMap(),
-    cash: computeCashLedger(transactions, allCashFlowInputs()),
+    cash: cashLedger(transactions),
   })
+  if (opts.refresh) {
+    invalidateDailySnapshotsFrom(todayLocal())
+    queueTodaySnapshot()
+  }
+  return portfolio
 }
 
 /**
  * 资金页数据：现金账本 + XIRR。
  *
- * 期末总资产用的是**当前**市值——缺行情的标的市值算不出来，会被当成 0，
- * XIRR 会因此偏低。summary.hasMissingPrice 为 true 时前端要把这一点讲明白。
+ * 期末总资产用的是**当前**市值。缺行情时 summary.hasMissingPrice 为 true，
+ * XIRR、简单收益与净收益都会保持不可用，不把缺失持仓按 0 伪装成完整结果。
  */
 export interface FundsOverview {
   returns: ReturnsResult
@@ -42,8 +59,10 @@ export interface FundsOverview {
 }
 
 export async function getFundsOverview(): Promise<FundsOverview> {
+  queueTodaySnapshot()
   const transactions = allLotInputs()
   const portfolio = await getPortfolio()
+  const twr = currentTwr()
   const returns = computeReturns({
     cashFlows: allCashFlowInputs(),
     equityAwards: transactions,
@@ -51,6 +70,8 @@ export async function getFundsOverview(): Promise<FundsOverview> {
     endingValueReliable:
       portfolio.summary.cashTracked && !portfolio.summary.hasMissingPrice,
     asOf: todayLocal(),
+    twr: twr.value,
+    twrUnavailable: twr.unavailable,
   })
   return { returns, summary: portfolio.summary, platforms: portfolio.platforms }
 }
@@ -72,7 +93,7 @@ export async function getHoldingDetail(symbol: string): Promise<HoldingDetail> {
     quotes,
     platformNames: platformNameMap(),
     instrumentNames: nameMap(),
-    cash: computeCashLedger(transactions, allCashFlowInputs()),
+    cash: cashLedger(transactions),
   })
   const holding =
     result.holdings.find((h) => h.symbol === symbol) ??
@@ -88,5 +109,7 @@ export async function refreshAllQuotes(): Promise<{ refreshed: number; failed: s
   const symbols = distinctSymbols().filter((symbol) => !isOccSymbol(symbol))
   const quotes = await getQuotes(symbols, { refresh: true })
   const failed = symbols.filter((s) => quotes.get(s)?.stale || quotes.get(s)?.price === null)
+  invalidateDailySnapshotsFrom(todayLocal())
+  queueTodaySnapshot()
   return { refreshed: symbols.length - failed.length, failed }
 }

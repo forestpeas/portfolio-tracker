@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import { CASH_TYPE_META, CashFlowForm } from '../components/CashFlowForm'
@@ -9,6 +9,7 @@ import { IconAlertTriangle, IconPencil, IconPlus, IconTrash } from '../component
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
 import type { CashFlow, XirrUnavailable } from '../types'
 import { formatMoney, formatPct, pnlClass } from '../utils/format'
+import { TWR_MISSING } from '../utils/returns'
 
 /**
  * XIRR 算不出来时给出原因，而不是干摆一个「—」。
@@ -32,6 +33,9 @@ const XIRR_MISSING: Record<XirrUnavailable, { short: string; help: string }> = {
     help: '资金进出的形态让方程没有实数解，例如只有出金没有入金。补齐入金记录通常就能算出来。',
   },
 }
+
+/** 快照补算通常是秒级任务；两秒轮询一次能及时更新，也不会频繁打接口。 */
+const SNAPSHOT_POLL_MS = 2000
 
 export function Funds() {
   const [showForm, setShowForm] = useState(false)
@@ -84,6 +88,26 @@ export function Funds() {
   const overview = data?.overview
   const ret = overview?.returns
   const led = overview?.ledger
+
+  // 资金接口会先排队补算今日快照，再立即返回已有结果。若此时 TWR 仍在重算，
+  // 等后台任务结束后重新读取整份资金总览，让这一格自行从“重算中”变成最终结果。
+  useEffect(() => {
+    if (ret?.twrUnavailable !== 'PENDING_REBUILD') return
+    let alive = true
+    const timer = setInterval(async () => {
+      try {
+        const status = await api.getSnapshotStatus()
+        if (alive && !status.building) reload()
+      } catch {
+        // 短暂的请求失败不打断页面；下一轮继续确认后台任务状态。
+      }
+    }, SNAPSHOT_POLL_MS)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [ret?.twrUnavailable, reload])
+
   // 首屏还没有数据时显示骨架而不是「—」，少一次数字跳动
   const pending = loading && !data
   const noPlatform = data !== null && data.platforms.length === 0
@@ -99,7 +123,12 @@ export function Funds() {
       led.dividend,
     ].some((value) => Math.abs(value) >= 0.005)
   const untracked = data !== null && led?.tracked === false && hasCashActivity
+  // 部分平台的现金可信：总资产含着这些平台的现金，是个「至少这么多」的下限。
+  // 融资账户的负现金属于可信的一档，必须照常计入，否则欠券商的钱会被藏掉。
+  const cashPartial = overview?.cashPartial ?? false
+  const showsAssets = (led?.tracked ?? false) || cashPartial
   const missing = ret?.xirrUnavailable ? XIRR_MISSING[ret.xirrUnavailable] : null
+  const twrMissing = ret?.twrUnavailable ? TWR_MISSING[ret.twrUnavailable] : null
   // 有股权激励时「投入」不再只有现金一条来源，得把三个数拆开摆
   const hasAward = (ret?.equityAwardContribution ?? 0) > 0
   // 收益率的分母是总投入。只有股权激励、没录过现金入金时它照样成立——
@@ -145,8 +174,9 @@ export function Funds() {
         <div className="alert alert--warn">
           <IconAlertTriangle size={15} className="alert__icon" />
           <div className="alert__text">
-            部分现金支出缺少对应的入金或期初余额记录，下面的现金余额只是已录流水净额。
-            补齐资金来源后，余额才能对上券商账户，收益率也才可靠。
+            {cashPartial
+              ? '部分平台的现金支出缺少对应的入金或期初余额记录，这些平台的现金暂未计入总资产，下面的现金余额也不含它们。补齐资金来源后，余额才能对上券商账户，收益率也才可靠。'
+              : '部分现金支出缺少对应的入金或期初余额记录，下面的现金余额只是已录流水净额。补齐资金来源后，余额才能对上券商账户，收益率也才可靠。'}
           </div>
         </div>
       )}
@@ -165,9 +195,12 @@ export function Funds() {
         * 彼此不能相加，所以没有运算符，靠字号分主次。 */}
       <section className="overview" aria-label="资金总览">
         <div className="overview__value">
-          {/* 和总览页用同一套口径：现金无法完整重建时不计入，那个数就还是总市值。
+          {/* 和总览页用同一套口径：一个平台的现金都不可信时才退回总市值。
             * 两页显示同一个数字却挂着不同的名字，比任何解释文案都更容易让人以为出了错。 */}
-          <div className="overview__label">{led?.tracked ? '总资产' : '总市值'}</div>
+          <div className="overview__label">
+            {showsAssets ? '总资产' : '总市值'}
+            {cashPartial && <span className="overview__qualifier">部分现金未录</span>}
+          </div>
           <div className="overview__market tnum">
             {pending ? (
               <span className="skeleton skeleton--hero" />
@@ -178,12 +211,12 @@ export function Funds() {
           {/* 总资产是加出来的，把加数摆出来：不然「总资产」和总览页的「总市值」
             * 是两个不同的数，用户会以为其中一个错了。
             *
-            * 现金无法完整重建时不摆这一行——那种情况下账本余额只是流水净额，
-            * 后端也没把它计入总资产，摆出来就是一条不成立的等式。 */}
+            * 这里的现金取 overview.cashBalance 而不是账本的 led.balance：
+            * 部分平台不可信时，账本余额含着那些平台的流水净额，摆出来加不平。 */}
           <div className="overview__meta">
             {pending ? (
               <span className="skeleton" style={{ width: 200 }} />
-            ) : led?.tracked ? (
+            ) : showsAssets ? (
               <>
                 <span>
                   持仓 <strong className="tnum">{formatMoney(overview?.marketValue)}</strong>
@@ -192,7 +225,7 @@ export function Funds() {
                   +
                 </span>
                 <span>
-                  现金 <strong className="tnum">{formatMoney(led.balance)}</strong>
+                  现金 <strong className="tnum">{formatMoney(overview?.cashBalance)}</strong>
                 </span>
               </>
             ) : (
@@ -288,9 +321,12 @@ export function Funds() {
             />
             <Rate
               title="TWR · 时间加权"
-              value={null}
-              fallback="待建"
-              desc="衡量「我的选股能力」，剔除入金时点的影响。需要每日净值序列，等每日快照做完才能算。"
+              value={ret?.twr}
+              fallback={twrMissing?.short}
+              desc={
+                twrMissing?.help ??
+                '衡量「我的选股能力」，剔除入金时点的影响。把每天的收益一段段链起来，所以入金再多也不会被算成上涨。'
+              }
               pending={pending}
             />
           </div>
@@ -430,13 +466,16 @@ export function Funds() {
                 </span>
               </div>
             </div>
-            {/* 资金来源不完整时这个数不是余额，只是流水净额——右边「各平台资产」的现金列
-              * 同时显示着 $0.00（后端按未知处理），两个数摆在一页上必须各自说清楚
-              * 自己是什么，否则看起来就是同一个字段自相矛盾。 */}
+            {/* 这张卡是「已录流水的全貌」，右边「各平台资产」是「哪些平台的余额可信」，
+              * 两个口径不一样：部分平台缺记录时，这里的净额含着那些平台的流水，
+              * 而总资产只采信可信平台的现金。两个数摆在一页上必须各自说清楚自己是什么，
+              * 否则看起来就是同一个字段自相矛盾。 */}
             <p className="card__note">
               {led?.tracked
                 ? '后三项来自「交易流水」，不用在这里重复录入，余额会自动把它们算进去。'
-                : '后三项来自「交易流水」。资金来源记录不完整时，这个数只是已录流水净额，不是账上的真实余额，所以总资产里按 0 计。'}
+                : cashPartial
+                  ? '后三项来自「交易流水」。这个净额含着资金来源尚未录全的平台，所以不是账上的真实余额；总资产只计入了现金可信的那些平台，两个数因此对不上。'
+                  : '后三项来自「交易流水」。资金来源记录不完整时，这个数只是已录流水净额，不是账上的真实余额，所以总资产里按 0 计。'}
               {/* 股权激励是这张卡里唯一「在交易流水里、却不出现在这个算式中」的类型。
                 * 不说一句，用户会以为漏算了一项。 */}
               {hasAward && '股权激励是实物到账，不经过现金，所以不在这个算式里。'}
@@ -450,19 +489,32 @@ export function Funds() {
                 <thead>
                   <tr>
                     <th>平台</th>
-                    {/* 未录入金时每个平台的现金都是 0，那一整列既没有信息也不是真的，
-                      * 不如收起来，只留市值。 */}
-                    {led?.tracked && <th>现金</th>}
-                    <th>{led?.tracked ? '合计' : '市值'}</th>
+                    {/* 一个平台的现金都不可信时整列都是未知，收起来只留市值。
+                      * 部分可信时这一列要留着——可信平台的现金（含融资负债）是真数，
+                      * 藏起来等于把已经确认的钱和欠款一起抹掉。 */}
+                    {showsAssets && <th>现金</th>}
+                    <th>{showsAssets ? '合计' : '市值'}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(overview?.platforms ?? [])
-                    .filter((p) => p.marketValue !== 0 || p.cashBalance !== 0)
+                    .filter((p) => p.marketValue !== 0 || p.cashBalance !== 0 || !p.cashTracked)
                     .map((p) => (
                       <tr key={p.platformId}>
                         <td>{p.platformName}</td>
-                        {led?.tracked && <td className="tnum">{formatMoney(p.cashBalance)}</td>}
+                        {showsAssets && (
+                          <td className="tnum">
+                            {/* 未录全的平台余额是「还不知道」，不是 0。
+                              * 印成 $0.00 会和真的空账户长得一模一样。 */}
+                            {p.cashTracked ? (
+                              formatMoney(p.cashBalance)
+                            ) : (
+                              <span className="cell-unknown" title="该平台的现金支出缺少入金或期初余额记录">
+                                未录全
+                              </span>
+                            )}
+                          </td>
+                        )}
                         <td className="tnum">{formatMoney(p.totalAssets)}</td>
                       </tr>
                     ))}

@@ -32,10 +32,14 @@ export type OptionCoverageStatus = 'COVERED' | 'CASH_SECURED' | 'NAKED_OR_MARGIN
 /** 买卖之外的现金变动。入金/利息为进账，出金/账户费用为出账。 */
 export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
 
+export type AccountType = 'CASH' | 'MARGIN'
+
 export interface Platform {
   id: number
   name: string
   note: string | null
+  /** CASH 账户不允许无来源的负现金；MARGIN 账户把负现金作为融资负债。 */
+  accountType: AccountType
   sortOrder: number
   createdAt: string
 }
@@ -229,12 +233,18 @@ export interface PortfolioSummary {
   dividendIncome: number
   /** 浮动 + 已实现 + 分红 */
   totalPnl: number
-  /** 现金余额，由入出金与买卖流水重放得出 */
+  /** 现金余额，由入出金与买卖流水重放得出；只含现金可信的平台 */
   cashBalance: number
   /** 总资产 = 持仓市值 + 现金余额 */
   totalAssets: number
-  /** 现金是否能从已录流水完整重建；false 时总资产不计入这段不可靠余额 */
+  /** 全部平台的现金都能从已录流水完整重建 */
   cashTracked: boolean
+  /**
+   * 部分平台的现金可信、部分不可信。此时 cashBalance 只含可信的那些平台，
+   * 总资产是一个有下限含义的部分值：缺的是别的平台还没录的现金。
+   * 与 cashTracked 互斥，两者都为 false 表示没有任何一个平台的现金可信。
+   */
+  cashPartial: boolean
   holdingCount: number
   /** 存在缺价标的时为 true，前端提示总额不完整 */
   hasMissingPrice: boolean
@@ -248,8 +258,13 @@ export interface PlatformBreakdown {
   unrealizedPnl: number
   realizedPnl: number
   dividendIncome: number
-  /** 该平台的现金余额 */
+  /** 该平台的现金余额；cashTracked 为 false 时这个数是未知而不是 0 */
   cashBalance: number
+  /**
+   * 该平台的现金能否从已录流水完整重建。
+   * false 表示它还缺入金或期初余额记录，cashBalance 与 totalAssets 都不含它的现金。
+   */
+  cashTracked: boolean
   /** 该平台总资产 = 市值 + 现金 */
   totalAssets: number
   weight: number | null

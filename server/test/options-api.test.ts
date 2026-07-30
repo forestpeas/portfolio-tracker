@@ -14,6 +14,7 @@ const { transactionsRouter } = await import('../src/routes/transactions.ts')
 const { quotesRouter } = await import('../src/routes/quotes.ts')
 const { portfolioRouter } = await import('../src/routes/portfolio.ts')
 const { getQuotes } = await import('../src/services/quotes.ts')
+const { drainSnapshotJobs } = await import('../src/services/snapshots.ts')
 const { upsertInstrument } = await import('../src/repo/instruments.ts')
 const { HttpError } = await import('../src/util/http-error.ts')
 
@@ -60,6 +61,7 @@ before(async () => {
 
 after(async () => {
   await closeServer?.()
+  await drainSnapshotJobs()
   db.close()
   fs.rmSync(tempDir, { recursive: true, force: true })
 })

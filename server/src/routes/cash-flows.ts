@@ -10,7 +10,7 @@ import {
   updateCashFlow,
   type CashFlowInput,
 } from '../repo/cash-flows.js'
-import { requirePlatform } from '../repo/platforms.js'
+import { listPlatforms, requirePlatform } from '../repo/platforms.js'
 import { allLotInputs } from '../repo/transactions.js'
 import { getFundsOverview } from '../services/portfolio.js'
 import { asyncHandler } from '../util/async-handler.js'
@@ -72,7 +72,11 @@ cashFlowsRouter.get('/', (req, res) => {
 cashFlowsRouter.get(
   '/overview',
   asyncHandler(async (_req, res) => {
-    const led = computeCashLedger(allLotInputs(), allCashFlowInputs())
+    const led = computeCashLedger(allLotInputs(), allCashFlowInputs(), {
+      marginAccountPlatformIds: new Set(
+        listPlatforms().filter((platform) => platform.accountType === 'MARGIN').map((platform) => platform.id),
+      ),
+    })
     const { returns, summary, platforms } = await getFundsOverview()
     res.json({
       ledger: {
@@ -90,12 +94,16 @@ cashFlowsRouter.get(
       returns,
       marketValue: summary.marketValue,
       totalAssets: summary.totalAssets,
+      cashBalance: summary.cashBalance,
+      cashTracked: summary.cashTracked,
+      cashPartial: summary.cashPartial,
       hasMissingPrice: summary.hasMissingPrice,
       platforms: platforms.map((p) => ({
         platformId: p.platformId,
         platformName: p.platformName,
         marketValue: p.marketValue,
         cashBalance: p.cashBalance,
+        cashTracked: p.cashTracked,
         totalAssets: p.totalAssets,
       })),
     })

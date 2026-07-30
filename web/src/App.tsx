@@ -1,15 +1,18 @@
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { useTheme } from './hooks/useTheme'
 import { IconMoon, IconSun, IconTrendingUp } from './components/icons'
+import { Analysis } from './pages/Analysis'
 import { Dashboard } from './pages/Dashboard'
 import { Funds } from './pages/Funds'
 import { Transactions } from './pages/Transactions'
 import { Platforms } from './pages/Platforms'
 
-// 顺序即使用顺序：先看总览，再录流水，资金是流水的另一半（钱怎么进出的），
+// 顺序即使用顺序：先看总览，再看分析（总览是「现在有多少」，分析是「怎么变过来的」，
+// 两页看的是同一笔钱），然后录流水，资金是流水的另一半（钱怎么进出的），
 // 平台管理是配置，放最后。
 const NAV = [
   { to: '/dashboard', label: '总览' },
+  { to: '/analysis', label: '分析' },
   { to: '/transactions', label: '交易流水' },
   { to: '/funds', label: '资金' },
   { to: '/platforms', label: '平台管理' },
@@ -58,6 +61,7 @@ export function App() {
       <Routes>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/analysis" element={<Analysis />} />
         <Route path="/transactions" element={<Transactions />} />
         <Route path="/funds" element={<Funds />} />
         <Route path="/platforms" element={<Platforms />} />

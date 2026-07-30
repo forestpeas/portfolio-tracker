@@ -1,11 +1,12 @@
 import { db, nowIso } from '../db/index.js'
-import type { Platform } from '../domain/types.js'
+import type { AccountType, Platform } from '../domain/types.js'
 import { conflict, notFound } from '../util/http-error.js'
 
 interface PlatformRow {
   id: number
   name: string
   note: string | null
+  account_type: AccountType
   sort_order: number
   created_at: string
 }
@@ -14,6 +15,7 @@ const toPlatform = (r: PlatformRow): Platform => ({
   id: r.id,
   name: r.name,
   note: r.note,
+  accountType: r.account_type,
   sortOrder: r.sort_order,
   createdAt: r.created_at,
 })
@@ -36,7 +38,11 @@ export function requirePlatform(id: number): Platform {
   return p
 }
 
-export function createPlatform(input: { name: string; note: string | null }): Platform {
+export function createPlatform(input: {
+  name: string
+  note: string | null
+  accountType?: AccountType
+}): Platform {
   const existing = db.prepare('SELECT id FROM platforms WHERE name = ?').get(input.name)
   if (existing) throw conflict(`平台「${input.name}」已存在`)
 
@@ -45,11 +51,13 @@ export function createPlatform(input: { name: string; note: string | null }): Pl
   }
   const info = db
     .prepare(
-      'INSERT INTO platforms (name, note, sort_order, created_at) VALUES (@name, @note, @sortOrder, @createdAt)',
+      `INSERT INTO platforms (name, note, account_type, sort_order, created_at)
+       VALUES (@name, @note, @accountType, @sortOrder, @createdAt)`,
     )
     .run({
       name: input.name,
       note: input.note,
+      accountType: input.accountType ?? 'CASH',
       sortOrder: maxOrder.m + 1,
       createdAt: nowIso(),
     })
@@ -58,17 +66,30 @@ export function createPlatform(input: { name: string; note: string | null }): Pl
 
 export function updatePlatform(
   id: number,
-  patch: { name?: string; note?: string | null; sortOrder?: number },
+  patch: {
+    name?: string
+    note?: string | null
+    accountType?: AccountType
+    sortOrder?: number
+  },
 ): Platform {
   const current = requirePlatform(id)
   if (patch.name && patch.name !== current.name) {
     const dup = db.prepare('SELECT id FROM platforms WHERE name = ? AND id <> ?').get(patch.name, id)
     if (dup) throw conflict(`平台「${patch.name}」已存在`)
   }
-  db.prepare('UPDATE platforms SET name = @name, note = @note, sort_order = @sortOrder WHERE id = @id').run({
+  db.prepare(
+    `UPDATE platforms SET
+       name = @name,
+       note = @note,
+       account_type = @accountType,
+       sort_order = @sortOrder
+     WHERE id = @id`,
+  ).run({
     id,
     name: patch.name ?? current.name,
     note: patch.note === undefined ? current.note : patch.note,
+    accountType: patch.accountType ?? current.accountType,
     sortOrder: patch.sortOrder ?? current.sortOrder,
   })
   return requirePlatform(id)

@@ -1,9 +1,13 @@
 import type {
+  AccountType,
   CashFlow,
   CashFlowType,
   FundsOverview,
   Platform,
   PortfolioResponse,
+  SnapshotRebuildResult,
+  SnapshotSeries,
+  SnapshotStatus,
   SymbolSearchResult,
   Transaction,
   TransactionType,
@@ -47,10 +51,17 @@ const body = (payload: unknown) => JSON.stringify(payload)
 export const api = {
   // 平台
   listPlatforms: () => request<{ items: Platform[] }>('/platforms').then((r) => r.items),
-  createPlatform: (input: { name: string; note?: string | null }) =>
+  /** 不传 accountType 时后端按现金账户建 */
+  createPlatform: (input: { name: string; note?: string | null; accountType?: AccountType }) =>
     request<Platform>('/platforms', { method: 'POST', body: body(input) }),
-  updatePlatform: (id: number, input: { name?: string; note?: string | null }) =>
-    request<Platform>(`/platforms/${id}`, { method: 'PATCH', body: body(input) }),
+  /**
+   * 改 accountType 会让后端重算这个平台名下的历史快照——负现金在两种口径下
+   * 一个不计入总资产、一个算负债，每天的净值都不一样。
+   */
+  updatePlatform: (
+    id: number,
+    input: { name?: string; note?: string | null; accountType?: AccountType },
+  ) => request<Platform>(`/platforms/${id}`, { method: 'PATCH', body: body(input) }),
   deletePlatform: (id: number) => request<void>(`/platforms/${id}`, { method: 'DELETE' }),
 
   // 流水
@@ -136,6 +147,27 @@ export const api = {
   // 组合
   getPortfolio: (refresh = false) =>
     request<PortfolioResponse>(`/portfolio${refresh ? '?refresh=1' : ''}`),
+
+  // 每日净值快照
+  /**
+   * 立即返回已有快照，缺的部分在后台补算，所以第一次请求常常拿到空序列加
+   * `coverage.building = true`。界面要靠 getSnapshotStatus 轮询等它算完，
+   * 而不是让这个请求一直挂着。
+   */
+  getSnapshots: (range: { from?: string; to?: string } = {}) => {
+    const qs = new URLSearchParams()
+    for (const [k, v] of Object.entries(range)) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
+    }
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<SnapshotSeries>(`/snapshots${suffix}`)
+  },
+  getSnapshotStatus: () => request<SnapshotStatus>('/snapshots/status'),
+  rebuildSnapshots: (range: { from?: string; to?: string } = {}) =>
+    request<SnapshotRebuildResult>('/snapshots/rebuild', {
+      method: 'POST',
+      body: body(range),
+    }),
 
   // 行情
   refreshQuotes: () =>

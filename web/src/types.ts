@@ -67,10 +67,20 @@ export interface OptionFields {
 /** 买卖之外的现金变动 */
 export type CashFlowType = 'DEPOSIT' | 'WITHDRAW' | 'INTEREST' | 'FEE'
 
+/**
+ * 账户的记账口径，决定负现金怎么解释。
+ *
+ * CASH = 现金账户：花出去的钱必须有来源，出现负余额说明入金或期初余额没录全，
+ * 那段余额不可信，不计入总资产。
+ * MARGIN = 融资账户：负现金是向券商借的钱，是一笔真实的负债，照实计入净资产。
+ */
+export type AccountType = 'CASH' | 'MARGIN'
+
 export interface Platform {
   id: number
   name: string
   note: string | null
+  accountType: AccountType
   sortOrder: number
   createdAt: string
 }
@@ -174,12 +184,18 @@ export interface PortfolioSummary {
   realizedPnl: number
   dividendIncome: number
   totalPnl: number
-  /** 现金余额，由入出金与买卖流水重放得出 */
+  /** 现金余额，由入出金与买卖流水重放得出；只含现金可信的平台 */
   cashBalance: number
   /** 总资产 = 持仓市值 + 现金余额 */
   totalAssets: number
-  /** 现金是否能从已录流水完整重建；false 时总资产不计入这段不可靠余额 */
+  /** 全部平台的现金都能从已录流水完整重建 */
   cashTracked: boolean
+  /**
+   * 部分平台的现金可信、部分不可信。此时总资产含着可信平台的现金，
+   * 是一个「至少这么多」的部分值——缺的是其余平台还没录的现金。
+   * 融资账户的负现金属于可信的一档，所以这个数不会把欠券商的钱藏掉。
+   */
+  cashPartial: boolean
   holdingCount: number
   hasMissingPrice: boolean
 }
@@ -193,6 +209,8 @@ export interface PlatformBreakdown {
   realizedPnl: number
   dividendIncome: number
   cashBalance: number
+  /** false 表示这个平台的现金还缺记录，cashBalance 是未知而不是 0 */
+  cashTracked: boolean
   totalAssets: number
   weight: number | null
   holdingCount: number
@@ -217,6 +235,22 @@ export type XirrUnavailable =
   | 'INCOMPLETE_ASSETS'
   | 'NO_SOLUTION'
 
+/**
+ * TWR 算不出来时的原因。
+ *
+ * NOT_ENOUGH_SNAPSHOTS = 每日快照不足两天，还没有可链接的收益期
+ * INCOMPLETE_SNAPSHOTS = 区间内有快照缺现金或缺价格，净值本身不可信
+ * MISSING_FLOW_BOUNDARY = 跨多日的缺口里发生了入出金，无法判断资金进入前后的表现
+ * NON_POSITIVE_BASE = 某个收益期的期初净值为零或负数，除不出收益率
+ * PENDING_REBUILD = 快照正在重建，等重建完成就有值，与数据本身残缺是两回事
+ */
+export type TwrUnavailable =
+  | 'NOT_ENOUGH_SNAPSHOTS'
+  | 'INCOMPLETE_SNAPSHOTS'
+  | 'MISSING_FLOW_BOUNDARY'
+  | 'NON_POSITIVE_BASE'
+  | 'PENDING_REBUILD'
+
 export interface ReturnsResult {
   /** 年化资金回报率，0.2 表示 20% */
   xirr: number | null
@@ -235,8 +269,9 @@ export interface ReturnsResult {
   /** 第一笔现金投入或股权激励归属日期 */
   firstFlowDate: string | null
   asOf: string
-  /** TWR 需要每日净值序列，尚未实现 */
-  twr: null
+  /** 时间加权收益率，剔除入金、出金与股权激励的时点影响 */
+  twr: number | null
+  twrUnavailable: TwrUnavailable | null
 }
 
 export interface CashLedgerView {
@@ -258,12 +293,20 @@ export interface FundsOverview {
   returns: ReturnsResult
   marketValue: number
   totalAssets: number
+  /** 已采信的现金合计；只含现金可信的平台 */
+  cashBalance: number
+  /** 全部平台的现金都可信 */
+  cashTracked: boolean
+  /** 部分平台可信：总资产含着这些平台的现金，是个下限 */
+  cashPartial: boolean
   hasMissingPrice: boolean
   platforms: {
     platformId: number
     platformName: string
     marketValue: number
     cashBalance: number
+    /** false 表示这个平台的现金还缺记录，cashBalance 是未知而不是 0 */
+    cashTracked: boolean
     totalAssets: number
   }[]
 }
@@ -281,4 +324,101 @@ export interface SymbolSearchResult {
   name: string | null
   exchange: string | null
   type: string | null
+}
+
+/** 每日收盘后固化的一份净值快照 */
+export interface DailySnapshot {
+  date: string
+  marketValue: number
+  costBasis: number
+  unrealizedPnl: number
+  realizedPnl: number
+  dividendIncome: number
+  cashBalance: number
+  totalAssets: number
+  /** 现金能否从已录流水完整重建；false 表示这天的总资产不可信 */
+  cashTracked: boolean
+  hasMissingPrice: boolean
+  generatedAt: string
+}
+
+export type RangeKey = 'today' | 'week' | 'month' | 'year' | 'all'
+
+/** 各区间的时间加权收益率；本周从周一算起 */
+export interface RangeReturns {
+  today: number | null
+  week: number | null
+  month: number | null
+  year: number | null
+  all: number | null
+}
+
+export interface TwrResult {
+  value: number | null
+  unavailable: TwrUnavailable | null
+}
+
+/** 对比基准。指数本身不含分红，只反映价格涨跌 */
+export type BenchmarkSymbol = 'SPY' | 'QQQ'
+
+/**
+ * NO_DATA = 供应商没有这段区间的数据
+ * PENDING_RETRY = 上次抓取失败已排队重试，等重试成功曲线就会出现
+ */
+export type BenchmarkUnavailable = 'NO_DATA' | 'PENDING_RETRY'
+
+export interface BenchmarkCoverage {
+  from: string | null
+  to: string | null
+  available: boolean
+  unavailable: BenchmarkUnavailable | null
+}
+
+/** 归一化后的曲线点，起点恒为 100 */
+export interface CurvePoint {
+  date: string
+  value: number
+}
+
+export interface SnapshotSeries {
+  items: DailySnapshot[]
+  /**
+   * 组合曲线，用逐日 TWR 链接后归一到 100，所以入金不会被画成收益。
+   * 与基准没有共同起点、或中途缺口里发生过入出金时为空数组——
+   * 这不是「还在加载」，而是这段区间画不出可信的曲线。
+   */
+  portfolio: CurvePoint[]
+  benchmarks: Record<BenchmarkSymbol, CurvePoint[]>
+  /** 基准只算价格收益，不含分红再投；与组合的全收益口径不完全可比 */
+  benchmarkReturnType: 'PRICE_RETURN'
+  rangeReturns: RangeReturns
+  twr: TwrResult
+  coverage: {
+    from: string | null
+    to: string | null
+    /** 最后一个不完整快照之后的起点，曲线从这天起才可信 */
+    reliableFrom: string | null
+    /** 后台正在补算快照，稍后重取会有更完整的结果 */
+    building: boolean
+    /** 缺现金或缺价格的快照日期 */
+    gaps: string[]
+    /** 组合与基准的共同起点，也是归一化基准日 */
+    firstCommonDate: string | null
+    /** 历史流水被改动后需要从这天起重算 */
+    dirtyFrom: string | null
+    /** 第一笔业务事实（交易或资金流水）的日期 */
+    recordedFrom: string | null
+    /** 参与 TWR 与区间收益计算的快照起点，不受请求区间裁剪 */
+    calculationFrom: string | null
+    benchmarks: Record<BenchmarkSymbol, BenchmarkCoverage>
+  }
+}
+
+export interface SnapshotStatus {
+  building: boolean
+}
+
+export interface SnapshotRebuildResult {
+  queued: boolean
+  building: boolean
 }

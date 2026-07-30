@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorAlert } from '../components/ErrorAlert'
@@ -10,7 +11,9 @@ import {
   IconRotateCcw,
   IconX,
 } from '../components/icons'
+import { ReturnsCurve } from '../components/ReturnsCurve'
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
+import { useSnapshots } from '../hooks/useSnapshots'
 import type { Holding, OptionCoverageStatus } from '../types'
 import {
   dividendClass,
@@ -20,6 +23,8 @@ import {
   formatQty,
   formatTime,
   pnlClass,
+  shiftDays,
+  todayLocal,
 } from '../utils/format'
 import {
   displaySymbol,
@@ -91,6 +96,16 @@ function coverageMeta(status: OptionCoverageStatus | null, right: Holding['optio
 
 export function Dashboard() {
   const { data, loading, error, reload, setError } = useAsyncData(() => api.getPortfolio())
+  // 缩略图固定看近三月，不给这一页加区间切换：需要挑区间的人已经该去分析页了。
+  // 起点在每次渲染时都算一遍会得到同一个字符串（todayLocal 一天内不变），
+  // 所以 useSnapshots 的依赖不会因此反复触发。
+  const {
+    data: snapshots,
+    loading: snapshotsLoading,
+    reload: reloadSnapshots,
+  } = useSnapshots({
+    from: shiftDays(todayLocal(), -90),
+  })
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [refreshing, setRefreshing] = useState(false)
   const [showClosed, setShowClosed] = useState(false)
@@ -110,6 +125,7 @@ export function Dashboard() {
     try {
       await api.refreshQuotes()
       reload()
+      reloadSnapshots()
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -128,6 +144,7 @@ export function Dashboard() {
       await api.setManualPrice(editingPrice.symbol, price)
       setEditingPrice(null)
       reload()
+      reloadSnapshots()
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -137,6 +154,7 @@ export function Dashboard() {
     try {
       await api.clearManualPrice(symbol)
       reload()
+      reloadSnapshots()
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -188,6 +206,10 @@ export function Dashboard() {
   const pending = loading && !data
   // 现金支出缺少资金来源时，流水净额不能当真实现金展示
   const cashTracked = summary?.cashTracked ?? false
+  // 只有部分平台的现金可信：总资产含着这些平台的现金，是个「至少这么多」的下限。
+  // 融资账户的负现金属于可信的一档，所以这一档必须照样显示，否则欠券商的钱会被藏掉。
+  const cashPartial = summary?.cashPartial ?? false
+  const showsAssets = cashTracked || cashPartial
 
   const closedCount = data?.closedHoldings.length ?? 0
   // 已清仓的股票和期权分属两块，但开关只有一个——挂在先出现的那一块上，
@@ -241,18 +263,24 @@ export function Dashboard() {
         * 总回报 = 浮动 + 已实现 + 分红——所以把它排成一条等式，而不是一排卡片。 */}
       <section className="overview" aria-label="资产总览">
         <div className="overview__value">
-          {/* 现金可完整重建后，最大的那个数改成总资产：持仓市值只是资产的一部分，
-            * 拿它当「我有多少钱」会漏掉账上闲置的现金。资金来源不完整时仍显示总市值，
-            * 因为那时的流水净额不是真实余额（见 aggregate 的说明）。 */}
-          <div className="overview__label">{cashTracked ? '总资产' : '总市值'}</div>
+          {/* 现金可重建后，最大的那个数改成总资产：持仓市值只是资产的一部分，
+            * 拿它当「我有多少钱」会漏掉账上闲置的现金。
+            *
+            * 只有部分平台可信时也照样显示总资产，并在标签上标出「部分」——
+            * 退回总市值会把融资平台已经确认的欠款一起藏掉，那是高估而不是保守。
+            * 一个平台都不可信时才退回总市值，那时流水净额确实不是余额。 */}
+          <div className="overview__label">
+            {showsAssets ? '总资产' : '总市值'}
+            {cashPartial && <span className="overview__qualifier">部分现金未录</span>}
+          </div>
           <div className="overview__market tnum">
             {pending ? (
               <span className="skeleton skeleton--hero" />
             ) : (
-              formatMoney(cashTracked ? summary?.totalAssets : summary?.marketValue)
+              formatMoney(showsAssets ? summary?.totalAssets : summary?.marketValue)
             )}
           </div>
-          {cashTracked && (
+          {showsAssets && (
             <div className="overview__meta">
               <span>
                 持仓 <strong className="tnum">{formatMoney(summary?.marketValue)}</strong>
@@ -337,6 +365,21 @@ export function Dashboard() {
             />
           </div>
         </div>
+      </section>
+
+      {/* 总览到这里为止都是一个时点的快照。曲线补上「怎么变过来的」那一半，
+        * 但只给一张近三月的缩略图——完整的区间切换、区间收益和口径说明在分析页，
+        * 这一页的主角仍然是持仓明细。 */}
+      <section className="card dashboard-curve" aria-label="近三月收益曲线">
+        <div className="chart-head">
+          <h2 className="card__title chart-head__title">近三月收益</h2>
+          <p className="chart-head__note">起点归一到 100，与 SPY / QQQ 同框对比</p>
+          <div className="topbar__spacer" />
+          <Link className="btn btn--sm" to="/analysis">
+            查看分析
+          </Link>
+        </div>
+        <ReturnsCurve data={snapshots} loading={snapshotsLoading && !snapshots} height={220} />
       </section>
 
       <div className="dashboard-grid">

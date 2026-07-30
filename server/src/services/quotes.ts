@@ -3,6 +3,8 @@ import { isOccSymbol } from '../domain/options.js'
 import type { Quote } from '../domain/types.js'
 import { upsertInstrument } from '../repo/instruments.js'
 import { notFound } from '../util/http-error.js'
+import { invalidateDailySnapshotsFrom } from '../repo/daily-snapshots.js'
+import { todayLocal } from '../util/date.js'
 import { fetchQuotes, type FetchedQuote } from './quote-sources.js'
 
 export { searchSymbols, type SymbolSearchResult } from './quote-sources.js'
@@ -149,6 +151,7 @@ export function setManualPrice(symbol: string, price: number): Quote {
      VALUES (@symbol, @price, @setAt)
      ON CONFLICT(symbol) DO UPDATE SET manual_price = excluded.manual_price, manual_set_at = excluded.manual_set_at`,
   ).run({ symbol, price, setAt: nowIso() })
+  invalidateDailySnapshotsFrom(todayLocal())
   const row = readRow(symbol)!
   return isOccSymbol(symbol) ? toOptionQuote(row) : toQuote(row, false)
 }
@@ -158,6 +161,7 @@ export function clearManualPrice(symbol: string): void {
   db.prepare('UPDATE quotes SET manual_price = NULL, manual_set_at = NULL WHERE symbol = ?').run(
     symbol,
   )
+  invalidateDailySnapshotsFrom(todayLocal())
 }
 
 /** 录入新标的时补一次名称等元信息，失败不阻断录入 */
