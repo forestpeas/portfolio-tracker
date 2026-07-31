@@ -348,27 +348,35 @@ export function Dashboard() {
             </span>
           </div>
 
+          {/* 加号和它前面那一项绑成一个不可拆的 .returns__term：
+            * 等式换行时加号必须留在上一行的行尾。落到下一行行首，它就紧挨着
+            * 下一个数的第一个字符，读成那个数的正号——而副标签本来就有
+            * 「+59.18%」这种以 + 开头的写法，两者会撞在同一个位置上。 */}
           <div className="returns__eq">
-            <ReturnPart
-              kind="unrealized"
-              label="浮动盈亏"
-              value={summary?.unrealizedPnl}
-              sub={pending ? undefined : formatPct(summary?.unrealizedPnlPct, { sign: true })}
-              pending={pending}
-            />
-            <span className="returns__op" aria-hidden="true">
-              +
-            </span>
-            <ReturnPart
-              kind="realized"
-              label="已实现盈亏"
-              value={summary?.realizedPnl}
-              sub="卖出结算"
-              pending={pending}
-            />
-            <span className="returns__op" aria-hidden="true">
-              +
-            </span>
+            <div className="returns__term">
+              <ReturnPart
+                kind="unrealized"
+                label="浮动盈亏"
+                value={summary?.unrealizedPnl}
+                sub={pending ? undefined : formatPct(summary?.unrealizedPnlPct, { sign: true })}
+                pending={pending}
+              />
+              <span className="returns__op" aria-hidden="true">
+                +
+              </span>
+            </div>
+            <div className="returns__term">
+              <ReturnPart
+                kind="realized"
+                label="已实现盈亏"
+                value={summary?.realizedPnl}
+                sub="卖出结算"
+                pending={pending}
+              />
+              <span className="returns__op" aria-hidden="true">
+                +
+              </span>
+            </div>
             <ReturnPart
               kind="dividend"
               label="累计分红"
@@ -613,10 +621,13 @@ function ReturnPart({ kind, label, value, sub, pending }: ReturnPartProps) {
     <div className="returns__part">
       <div className="returns__part-label">{label}</div>
       <div className={`returns__part-value tnum ${tone}${dir}`}>
-        {pending ? <span className="skeleton" style={{ width: 88 }} /> : formatMoney(value)}
+        {/* 骨架宽度贴着真实数值：等式装不装得下一行由内容宽度决定，
+          * 占位比真值宽就会先排成两行、拿到数据再跳回一行。
+          * 72px 约等于 $12,345.67 加方向记号，是这三项最常见的量级。 */}
+        {pending ? <span className="skeleton" style={{ width: 72 }} /> : formatMoney(value)}
       </div>
       <div className="returns__part-sub">
-        {pending ? <span className="skeleton" style={{ width: 60 }} /> : sub}
+        {pending ? <span className="skeleton" style={{ width: 44 }} /> : sub}
       </div>
     </div>
   )

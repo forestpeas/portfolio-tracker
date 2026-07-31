@@ -652,31 +652,44 @@ a:focus-visible {
  * 外面的 .overview 已经是一张卡了，再套一层就是卡中卡，
  * 而且加号被关在两个盒子的缝里，连接的是容器边缘而不是两个数。
  * 去掉底色与描边后，加号落在数值基线上，A + B + C 才读得成一个等式。
- * 分隔改由列距承担：项内行距 2px，项间距 24px，差一个数量级就够分组了。
+ * 分隔改由列距承担：项内行距 2px，项间距一个数量级以上，就够分组了。
  *
- * 三行（标签 / 数值 / 副标签）由 subgrid 对齐，所以加号只要落在第 2 行，
- * 就自动和三个数值同基线——不靠估算标签行高去 padding 出来。 */
+ * flex + wrap 而不是 grid：换不换行必须由内容宽度决定，不能由视口断点决定。
+ * 数值宽度随金额变——$546 和 $482,051 差 60px，同一个断点在前者下明明放得开、
+ * 在后者下已经溢出，任何一个固定阈值都会在一半的数据上判错。
+ * 这里让浏览器自己量：装得下就一行，装不下才把项挪到下一行。
+ *
+ * 代价是三项不再共享 subgrid，标签/数值/副标签的三条基线要另外对齐——
+ * 见 .returns__part。 */
 .returns__eq {
-  display: grid;
-  /* auto 而不是 minmax(0, auto)：轨道不允许缩到内容以下。
-   * 用 minmax(0, …) 时数值会溢出自己的轨道压到运算符上，
-   * 读成「$…012.34+」——运算符黏进了数字，且被 .overview 的
-   * overflow:hidden 静默吞掉，屏幕上只剩一个错的字符串。
-   * 561px 下单项到 $123,456,789 仍有 16px 余量，到十亿级才触发，
-   * 真实数据够不到；但静默重叠不能留，所以宁可横向滚动（见 .returns）。 */
-  grid-template-columns: repeat(5, auto);
-  grid-template-rows: auto auto auto;
-  justify-content: start;
-  /* 16px 列距 + 运算符自带的左右各 6px = 数与数之间 28px。
-   * 相邻两项的实际间隔要比项内的 2px 行距大一个数量级，分组才成立。 */
-  column-gap: var(--s-6);
-  row-gap: var(--s-1);
-  /* 极端数字下横向滚动，而不是让数字与运算符重叠。
-   * 正常数据从不触发，所以平时看不到滚动条。 */
-  overflow-x: auto;
+  display: flex;
+  flex-wrap: wrap;
+  /* 12px 的列距，前后各一份夹住加号 = 数与数之间 24px+加号宽。
+   * 相邻两项的实际间隔要比项内的 2px 行距大一个数量级，分组才成立。
+   * 比原来的 28px 紧，是为了把横排能撑住的最窄视口从 382px 压到 350px——
+   * 360/375 这两档常见手机因此留在横排。 */
+  column-gap: var(--s-5);
+  /* 换行后上下两行之间要明显宽于项内的 2px 行距，否则读成六行散排 */
+  row-gap: var(--s-6);
 }
 
-/* 这里曾经有一条左侧色条：浮动=--up、已实现=--down、分红=--accent。
+/* 「一项 + 它后面的加号」绑成一个换行单位。
+ * 加号必须留在上一行的行尾——理由见 .returns__op。
+ * 最后一项没有后继加号，所以它直接就是 .returns__eq 的子元素，不套这一层。
+ *
+ * gap 必须和 .returns__eq 的 column-gap 取同一个值：加号左边的空隙由这里给，
+ * 右边的由外层给，两个值一旦不等，加号就会偏向某一个数，
+ * 读成那个数的一部分（「$666.31+」）而不是两个数中间的运算符。 */
+.returns__term {
+  display: flex;
+  align-items: start;
+  gap: var(--s-5);
+  flex: none;
+}
+
+/* 等式里的一项。
+ *
+ * 这里曾经有一条左侧色条：浮动=--up、已实现=--down、分红=--accent。
  * 移除了，因为它借方向色去表达分类，两件事互相矛盾：
  *
  * 1. --up/--down 的语义是「涨/跌」，不是「第一项/第二项」。已实现盈亏为正时，
@@ -689,14 +702,24 @@ a:focus-visible {
  * 这个界面里颜色是稀缺资源：红绿被涨跌占着，蓝被可操作元素和分红占着。
  * 不承载信息的颜色要让位，剩下的颜色才读得准。要区分这三项请用文字或排版。
  *
- * 底色与描边随后也一并去掉了，理由见 .returns__eq。 */
+ * 底色与描边随后也一并去掉了，理由见 .returns__eq。
+ *
+ * 三行（标签 / 数值 / 副标签）的对齐原来靠 subgrid：三项同属一个 grid，
+ * 行高天然一致。改成 flex 之后每一项是独立的 grid，行高各算各的，
+ * 对齐改由两件事保证：
+ *
+ * 1. 每一行的排版由 .returns__part-label / -value / -sub 三个类固定死，
+ *    三项用的是同一套类，所以对应行的行高一定相等；
+ * 2. nowrap —— 唯一能让行高失配的是某个格子折成两行。三项都不许折，
+ *    宽度不够时由外层换行来解决，不是把某一项压窄。 */
 .returns__part {
   display: grid;
-  grid-row: 1 / -1;
-  grid-template-rows: subgrid;
+  grid-template-rows: auto auto auto;
   row-gap: var(--s-1);
-  /* 不设 min-width: 0 —— grid item 默认 min-width: auto，
-   * 正是它让轨道不缩到内容以下。设成 0 会允许数值溢出轨道压到运算符上。 */
+  white-space: nowrap;
+  /* 不缩：flex 默认的 shrink 会把某一项压到内容以下逼它折行，
+   * 那正是上面第 2 条要排除的情况。宽度不够就换行，不压缩。 */
+  flex: none;
 }
 
 .returns__part-label {
@@ -716,20 +739,38 @@ a:focus-visible {
 }
 
 /* 加号：等式的连接符，不是装饰。
- * 放进第 2 行（数值行）跟三个数同基线；比数值淡一档、细一档，
- * 让它读成运算符而不是第四个数。
+ * 比数值淡一档、细一档，让它读成运算符而不是第四个数。
  *
- * 左右各留 6px 不可压缩的内边距：column-gap 在空间不足时会被挤掉，
- * 一旦挤到 0，加号就贴上前一个数的末位，读成「…012.34+」。
- * padding 不参与压缩，所以运算符两侧永远分得开。 */
+ * 它必须跟三个数落在同一条基线上。原来靠 subgrid 的第 2 行拿到这个位置；
+ * 改成 flex 之后它自己就是一个 flex item，办法换成：把它也做成三行的 grid，
+ * 首尾两行填零宽空格（跟标签、副标签同字号，所以撑出同样的行高），
+ * 中间那行放真正的 + —— 于是它的第 2 行和三项的数值行等高等位。
+ * 空格是排版填充物，不是内容，所以整个元素在 tsx 里挂了 aria-hidden。
+ *
+ * 左右的空隙全部由 gap 给（左边来自 .returns__term，右边来自 .returns__eq，
+ * 两者取同一个值），自己不带 padding。原来那份 padding 是为了防止
+ * grid 的 column-gap 在空间不足时被挤掉、加号贴上前一个数的末位读成
+ * 「…012.34+」；flex-wrap 下空间不足会换行而不是压缩间距，挤不掉了。
+ *
+ * 换行时它跟着上一项走，留在行尾（.returns__term 保证这件事）。
+ * 落到下一行行首就会紧挨着下一个数的第一个字符，被读成那个数的正号——
+ * 而副标签本来就有「+59.18%」这种以 + 开头的写法，两者会撞在同一个位置上。
+ * 摆在行尾读成「还没完，下面继续加」，反而把换行本身解释掉了。 */
 .returns__op {
-  grid-row: 2;
-  align-self: baseline;
+  display: grid;
+  grid-template-rows: auto auto auto;
+  row-gap: var(--s-1);
   font-size: var(--t-base);
   font-weight: 400;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  padding: 0 var(--s-3);
+  flex: none;
+}
+
+.returns__op::before,
+.returns__op::after {
+  content: '\200b';
+  font-size: var(--t-micro);
 }
 
 /* 窄屏：两区上下堆叠，右边的分隔线改到上边 */
@@ -746,34 +787,13 @@ a:focus-visible {
   }
 }
 
-/* 更窄：等式竖排成两列——左边一条窄的运算符列，右边是三项本身。
+/* 等式没有窄屏断点。
  *
- * 运算符不能留在文字列里：副标签「+59.18%」本身以 + 开头，
- * 竖排后它的正下方就是运算符 +，两个同形字符上下相邻、含义却不同。
- * 挪进独立的左列后，运算符再也不会被读成某个数的符号位，
- * 同时那一列本身就说明了「下面这几项是加上去的」。 */
-@media (max-width: 560px) {
-  .returns__eq {
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: none;
-    column-gap: var(--s-5);
-    row-gap: var(--s-6);
-  }
-  .returns__part {
-    grid-column: 2;
-    grid-row: auto;
-    grid-template-rows: auto auto auto;
-  }
-  .returns__op {
-    grid-column: 1;
-    grid-row: auto;
-    /* 竖排时它连接的是上下两个三行块，对整块居中而不是对某一行 */
-    align-self: center;
-    /* 横排那份左右 padding 是为了防止贴上前一个数；
-     * 这里运算符独占一列，间隔由 column-gap 保证，padding 只会把它推偏 */
-    padding: 0;
-  }
-}
+ * 这里曾经有一条 @media (max-width: 560px) 把三项竖排成一列。它是错的：
+ * 换不换行取决于三个数值有多宽，而数值宽度随金额变，跟视口宽度无关。
+ * 实测 390px 的手机横排还富余 20px，却因为 560 这个阈值被强行竖成三行，
+ * 右边留着大片空白；反过来金额到百万级时 500px 也放不下，阈值同样判错。
+ * 现在交给 flex-wrap 按实际宽度决定，断点连同这段特判一起删了。 */
 
 /* --- 资金页：收益率三口径 ---
  *
