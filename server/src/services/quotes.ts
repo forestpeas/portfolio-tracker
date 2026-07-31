@@ -5,6 +5,7 @@ import { upsertInstrument } from '../repo/instruments.js'
 import { notFound } from '../util/http-error.js'
 import { invalidateDailySnapshotsFrom } from '../repo/daily-snapshots.js'
 import { todayLocal } from '../util/date.js'
+import { fetchHistoricalPrices } from './historical-quotes.js'
 import { fetchQuotes, type FetchedQuote } from './quote-sources.js'
 
 export { searchSymbols, type SymbolSearchResult } from './quote-sources.js'
@@ -36,18 +37,6 @@ function toQuote(r: QuoteRow, stale: boolean): Quote {
     manualSetAt: r.manual_set_at,
     stale: isManual ? false : stale,
   }
-}
-
-/** 期权只暴露手动估值；任何历史自动行情字段都不参与期权响应。 */
-function toOptionQuote(r: QuoteRow): Quote {
-  return toQuote({
-    ...r,
-    price: null,
-    prev_close: null,
-    market_time: null,
-    fetched_at: null,
-    source: null,
-  }, false)
 }
 
 function readRow(symbol: string): QuoteRow | undefined {
@@ -98,10 +87,32 @@ function writeFetched(q: FetchedQuote): void {
   })
 }
 
+function daysAgo(n: number): string {
+  const date = new Date()
+  date.setDate(date.getDate() - n)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+async function fetchOptionQuote(symbol: string): Promise<FetchedQuote | null> {
+  const prices = await fetchHistoricalPrices(symbol, 'OPTION', daysAgo(14), todayLocal())
+  const latest = prices.at(-1)
+  if (latest === undefined) return null
+  return {
+    symbol,
+    price: latest.close,
+    prevClose: prices.at(-2)?.close ?? null,
+    marketTime: latest.date,
+    name: null,
+    exchange: null,
+    currency: 'USD',
+    source: latest.source,
+  }
+}
+
 /**
  * 取行情。缓存 15 分钟内直接命中；否则抓取，取不到就退回旧缓存并标 stale，
  * 不让一个坏代码拖垮整页。设过手动价的标的完全跳过抓取。
- * 期权合约只允许手动估值；没有手动价时直接返回缺价，不发送到股票行情源。
+ * 期权从合约级历史行情取最近一个真实收盘价；手动价仍可显式覆盖自动行情。
  */
 export async function getQuotes(
   symbols: readonly string[],
@@ -109,13 +120,10 @@ export async function getQuotes(
 ): Promise<Map<string, Quote>> {
   const result = new Map<string, Quote>()
   const toFetch: string[] = []
+  const optionToFetch: string[] = []
 
   for (const symbol of symbols) {
     const row = readRow(symbol)
-    if (isOccSymbol(symbol)) {
-      result.set(symbol, toOptionQuote(row ?? emptyRow(symbol)))
-      continue
-    }
     if (row && row.manual_price !== null) {
       result.set(symbol, toQuote(row, false))
       continue
@@ -124,7 +132,8 @@ export async function getQuotes(
       result.set(symbol, toQuote(row!, false))
       continue
     }
-    toFetch.push(symbol)
+    if (isOccSymbol(symbol)) optionToFetch.push(symbol)
+    else toFetch.push(symbol)
   }
 
   if (toFetch.length > 0) {
@@ -142,6 +151,24 @@ export async function getQuotes(
     }
   }
 
+  for (let index = 0; index < optionToFetch.length; index += 4) {
+    const group = optionToFetch.slice(index, index + 4)
+    const settled = await Promise.allSettled(group.map(fetchOptionQuote))
+    for (let resultIndex = 0; resultIndex < settled.length; resultIndex += 1) {
+      const symbol = group[resultIndex]
+      const fetched = settled[resultIndex]
+      if (fetched.status === 'fulfilled' && fetched.value !== null) {
+        writeFetched(fetched.value)
+        result.set(symbol, toQuote(readRow(symbol)!, false))
+      } else {
+        const reason = fetched.status === 'rejected' ? fetched.reason : '没有近期日线'
+        console.warn(`[quotes] 期权 ${symbol} 行情抓取失败:`, reason)
+        const row = readRow(symbol) ?? emptyRow(symbol)
+        result.set(symbol, toQuote(row, true))
+      }
+    }
+  }
+
   return result
 }
 
@@ -153,7 +180,7 @@ export function setManualPrice(symbol: string, price: number): Quote {
   ).run({ symbol, price, setAt: nowIso() })
   invalidateDailySnapshotsFrom(todayLocal())
   const row = readRow(symbol)!
-  return isOccSymbol(symbol) ? toOptionQuote(row) : toQuote(row, false)
+  return toQuote(row, false)
 }
 
 export function clearManualPrice(symbol: string): void {

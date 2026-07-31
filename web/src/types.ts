@@ -162,7 +162,7 @@ export interface Holding extends OptionFields {
   /** 按市值绝对值算的敞口占比，0~1；空头不会因为市值为负而得到负占比 */
   weight: number | null
   isManualPrice: boolean
-  /** 手动价的设置时间；期权只能手动定价，界面靠它说明「这个价有多旧」 */
+  /** 手动价的设置时间；用于区分用户估值与自动行情。 */
   manualSetAt: string | null
   quoteStale: boolean
   quoteFetchedAt: string | null

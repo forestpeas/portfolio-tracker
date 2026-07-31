@@ -691,9 +691,7 @@ function PriceCell({ holding: h, price }: { holding: Holding; price: PriceCellPr
       <button className="link-btn tnum" onClick={price.onStart} title="点击手动设定价格">
         {formatPrice(h.price)}
       </button>
-      {/* 期权不显示「恢复自动抓取」：它没有可恢复的自动来源，点下去只会把
-        * 唯一的价格清成空白。 */}
-      {h.isManualPrice && !isOption(h) && (
+      {h.isManualPrice && (
         <button
           className="btn btn--ghost btn--icon"
           onClick={price.onClearManual}

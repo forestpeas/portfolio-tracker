@@ -399,7 +399,7 @@ test('数据库拒绝重新写入缺少元数据的 OCC BUY，非 OCC 代码仍�
   }
 })
 
-test('期权无手动价时忽略历史自动缓存，也不请求股票行情源', async () => {
+test('期权无手动价时用合约级日线刷新，失败则退回旧自动缓存', async () => {
   const cleared = await fetch(`${baseUrl}/api/quotes/${encodedOption}/manual`, { method: 'DELETE' })
   assert.equal(cleared.status, 204)
   db.prepare(
@@ -416,13 +416,12 @@ test('期权无手动价时忽略历史自动缓存，也不请求股票行情�
   try {
     let quote = (await getQuotes([OPTION_SYMBOL], { refresh: true })).get(OPTION_SYMBOL)
     assert.ok(quote)
-    assert.equal(externalCalls, 0)
-    assert.equal(quote.price, null)
-    assert.equal(quote.prevClose, null)
-    assert.equal(quote.fetchedAt, null)
-    assert.equal(quote.source, null)
+    assert.equal(quote.price, 99)
+    assert.equal(quote.prevClose, 98)
+    assert.equal(quote.fetchedAt, '2026-01-10T00:00:00.000Z')
+    assert.equal(quote.source, 'legacy-stock-source')
     assert.equal(quote.isManual, false)
-    assert.equal(quote.stale, false)
+    assert.equal(quote.stale, true)
 
     db.prepare(
       `UPDATE quotes SET manual_price = 7, manual_set_at = '2026-01-11T00:00:00.000Z'
@@ -431,10 +430,9 @@ test('期权无手动价时忽略历史自动缓存，也不请求股票行情�
     quote = (await getQuotes([OPTION_SYMBOL], { refresh: true })).get(OPTION_SYMBOL)
     assert.ok(quote)
     assert.equal(quote.price, 7)
-    assert.equal(quote.prevClose, null)
-    assert.equal(quote.fetchedAt, null)
+    assert.equal(quote.prevClose, 98)
+    assert.equal(quote.fetchedAt, '2026-01-10T00:00:00.000Z')
     assert.equal(quote.source, 'manual')
-    assert.equal(externalCalls, 0)
   } finally {
     globalThis.fetch = originalFetch
   }
