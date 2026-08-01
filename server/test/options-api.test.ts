@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net'
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'portfolio-options-api-'))
 process.env.PORTFOLIO_DB = path.join(tempDir, 'test.db')
 
-const { db, migrate } = await import('../src/db/index.ts')
+const { db, migrate, nowIso } = await import('../src/db/index.ts')
 const { transactionsRouter } = await import('../src/routes/transactions.ts')
 const { quotesRouter } = await import('../src/routes/quotes.ts')
 const { portfolioRouter } = await import('../src/routes/portfolio.ts')
@@ -133,6 +133,47 @@ test('OCC 代码通过 URL 路径和查询参数往返，手动价驱动 100 倍
   const portfolio = await json('/api/portfolio')
   assert.equal(portfolio.status, 200)
   assert.equal(portfolio.body.quotesUpdatedAt, manual.body.manualSetAt)
+})
+
+test('已清仓标的保留手动价展示，并可从持仓行清除', async () => {
+  const symbol = 'MSFT  290119C00400000'
+  const encoded = encodeURIComponent(symbol)
+  const opened = await createTransaction({ symbol, quantity: 1, price: 4 })
+  assert.equal(opened.status, 201)
+  const closed = await createTransaction({
+    symbol,
+    type: 'SELL_TO_CLOSE',
+    tradeDate: '2026-01-03',
+    quantity: 1,
+    price: 6,
+  })
+  assert.equal(closed.status, 201)
+
+  const manual = await json(`/api/quotes/${encoded}/manual`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ price: 7.5 }),
+  })
+  assert.equal(manual.status, 200)
+
+  let portfolio = await json('/api/portfolio')
+  let holding = portfolio.body.closedHoldings.find((item: { symbol: string }) => item.symbol === symbol)
+  assert.ok(holding)
+  assert.equal(holding.price, 7.5)
+  assert.equal(holding.isManualPrice, true)
+  assert.equal(holding.manualSetAt, manual.body.manualSetAt)
+
+  const detail = await json(`/api/portfolio/holdings/${encoded}`)
+  assert.equal(detail.status, 200)
+  assert.equal(detail.body.holding.price, 7.5)
+  assert.equal(detail.body.holding.isManualPrice, true)
+
+  const cleared = await fetch(`${baseUrl}/api/quotes/${encoded}/manual`, { method: 'DELETE' })
+  assert.equal(cleared.status, 204)
+  portfolio = await json('/api/portfolio')
+  holding = portfolio.body.closedHoldings.find((item: { symbol: string }) => item.symbol === symbol)
+  assert.ok(holding)
+  assert.equal(holding.isManualPrice, false)
 })
 
 test('可按 OCC 合约和日期增删查手工历史收盘价', async () => {
@@ -658,4 +699,119 @@ test('卖出开仓费用超过权利金总额时 API 拒绝', async () => {
   })
   assert.equal(result.status, 422)
   assert.match(result.body.error, /费用不能超过收到的权利金/)
+})
+
+/** 换成计数用的 fetch，跑完自动还原 */
+async function countingFetch(
+  handler: (url: string) => Promise<Response>,
+  body: (calls: () => number) => Promise<void>,
+): Promise<void> {
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls += 1
+    return handler(String(input))
+  }) as typeof fetch
+  try {
+    await body(() => calls)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+test('早已过期的合约一次网络请求都不发，仍退回旧缓存价', async () => {
+  const expired = 'SPY   200117C00300000'
+  db.prepare(
+    `INSERT INTO quotes (symbol, price, prev_close, fetched_at, source)
+     VALUES (?, 12.5, 13, '2020-01-16T21:00:00.000Z', 'massive')`,
+  ).run(expired)
+
+  await countingFetch(
+    async () => {
+      throw new Error('过期合约不该发起任何请求')
+    },
+    async (calls) => {
+      const quote = (await getQuotes([expired], { refresh: true })).get(expired)
+      assert.ok(quote)
+      assert.equal(calls(), 0)
+      assert.equal(quote.price, 12.5)
+      assert.equal(quote.stale, true)
+    },
+  )
+
+  // 没抓过就不该留下尝试记录，否则等于把「不用抓」伪装成「抓过了」
+  const row = db.prepare('SELECT last_attempt_at FROM quotes WHERE symbol = ?').get(expired) as
+    { last_attempt_at: string | null }
+  assert.equal(row.last_attempt_at, null)
+})
+
+test('抓不到价的代码进入静默期，普通读取不重试但强制刷新仍会重试', async () => {
+  const missing = 'ZZTESTNOQUOTE'
+
+  await countingFetch(
+    async () => {
+      throw new Error('数据源不可用')
+    },
+    async (calls) => {
+      const first = (await getQuotes([missing])).get(missing)
+      assert.ok(first)
+      assert.equal(first.price, null)
+      assert.equal(first.stale, true)
+      const afterFirst = calls()
+      assert.ok(afterFirst > 0, '第一次应当真的去抓')
+
+      // 普通页面读取不该重跑一遍刚刚失败的抓取
+      await getQuotes([missing])
+      assert.equal(calls(), afterFirst)
+
+      const attempted = db
+        .prepare('SELECT last_attempt_at FROM quotes WHERE symbol = ?')
+        .get(missing) as { last_attempt_at: string | null }
+      assert.ok(attempted.last_attempt_at, '失败也要记下尝试时间')
+
+      // 用户主动刷新代表明确要求重试，不能被失败静默期拦住
+      await getQuotes([missing], { refresh: true })
+      const afterRefresh = calls()
+      assert.ok(afterRefresh > afterFirst, '强制刷新应当立即重新抓取')
+
+      // 把尝试时间推回 20 分钟前，静默期一过就该重新尝试
+      db.prepare('UPDATE quotes SET last_attempt_at = ? WHERE symbol = ?').run(
+        new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+        missing,
+      )
+      await getQuotes([missing])
+      assert.ok(calls() > afterRefresh, '静默期结束后普通读取应当重新抓取')
+    },
+  )
+})
+
+test('静默期不影响有价代码的强制刷新', async () => {
+  const symbol = 'ZZTESTREFRESH'
+  db.prepare(
+    `INSERT INTO quotes (symbol, price, prev_close, fetched_at, last_attempt_at, source)
+     VALUES (?, 100, 99, ?, ?, 'cnbc')`,
+  ).run(symbol, nowIso(), nowIso())
+
+  await countingFetch(
+    async (url) => {
+      if (!url.includes('quote.cnbc.com')) throw new Error(`不该请求 ${url}`)
+      return new Response(
+        JSON.stringify({
+          FormattedQuoteResult: {
+            FormattedQuote: [
+              { code: 0, symbol, last: '111.25', previous_day_closing: '100', currencyCode: 'USD' },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    },
+    async (calls) => {
+      const quote = (await getQuotes([symbol], { refresh: true })).get(symbol)
+      assert.ok(quote)
+      assert.equal(calls(), 1)
+      assert.equal(quote.price, 111.25)
+      assert.equal(quote.stale, false)
+    },
+  )
 })

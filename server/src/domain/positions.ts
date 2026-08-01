@@ -261,6 +261,20 @@ export function buildLots(
   return [...lots.values()].map(finalize)
 }
 
+/**
+ * 从持仓里挑出需要行情的标的。
+ *
+ * buildLots 会保留已经清仓的 lot——它们的已实现盈亏和分红仍要展示——但这些标的
+ * 的市值恒为 0，抓来的价格没有任何去处，白等一轮网络往返。已清仓的期权合约往往
+ * 还已经到期，供应商对停止交易的合约只会返回空日线，等待的代价尤其大。
+ *
+ * 判断按 lot 而不是按标的净张数：同一合约在 A 平台多头一张、B 平台空头一张时净
+ * 张数正好是 0，但两边都还挂着，仍然需要定价。
+ */
+export function symbolsNeedingQuote(lots: readonly Lot[]): string[] {
+  return [...new Set(lots.filter((lot) => lot.quantity !== 0).map((lot) => lot.symbol))]
+}
+
 export interface OversellIssue {
   transactionId: number
   symbol: string

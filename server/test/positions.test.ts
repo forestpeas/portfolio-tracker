@@ -4,6 +4,7 @@ import {
   availableQuantity,
   buildLots,
   findOversell,
+  symbolsNeedingQuote,
   type LotInput,
 } from '../src/domain/positions.ts'
 import { aggregate } from '../src/domain/aggregate.ts'
@@ -569,6 +570,27 @@ test('清仓标的进 closedHoldings，其已实现盈亏仍计入总计', () =>
   close(result.summary.realizedPnl, 500, '清仓标的的收益不能在总计里消失')
   close(result.summary.unrealizedPnl, 500)
   close(result.summary.totalPnl, 1000)
+})
+
+test('只有还持仓的标的需要行情，清仓标的不参与抓取', () => {
+  const lots = buildLots([
+    tx({ symbol: 'AAPL', type: 'BUY', quantity: 10, price: 200 }),
+    tx({ symbol: 'TSLA', type: 'BUY', quantity: 10, price: 100 }),
+    tx({ symbol: 'TSLA', type: 'SELL', quantity: 10, price: 150, tradeDate: '2026-02-01' }),
+    tx({ ...OPTION_META, type: 'BUY_TO_OPEN', quantity: 1, price: 5 }),
+    tx({ ...OPTION_META, type: 'EXPIRE', quantity: 1, price: 0, tradeDate: '2026-01-16' }),
+  ])
+
+  assert.deepEqual(symbolsNeedingQuote(lots), ['AAPL'])
+})
+
+test('跨平台一多一空的合约净张数为 0，但两边都还挂着，仍要行情', () => {
+  const lots = buildLots([
+    tx({ ...OPTION_META, platformId: 1, type: 'BUY_TO_OPEN', quantity: 1, price: 5 }),
+    tx({ ...OPTION_META, platformId: 2, type: 'SELL_TO_OPEN', quantity: 1, price: 6 }),
+  ])
+
+  assert.deepEqual(symbolsNeedingQuote(lots), [OPTION_SYMBOL])
 })
 
 test('缺行情时市值为 null 且被标记，不污染总额', () => {

@@ -241,11 +241,3 @@ export function deleteTransaction(id: number): void {
   requireTransaction(id)
   db.prepare('DELETE FROM transactions WHERE id = ?').run(id)
 }
-
-/** 出现在流水里的全部标的代码 */
-export function distinctSymbols(): string[] {
-  const rows = db.prepare('SELECT DISTINCT symbol FROM transactions ORDER BY symbol').all() as {
-    symbol: string
-  }[]
-  return rows.map((r) => r.symbol)
-}

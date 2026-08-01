@@ -1,13 +1,13 @@
 import { aggregate } from '../domain/aggregate.js'
-import { buildLots } from '../domain/positions.js'
+import { buildLots, symbolsNeedingQuote } from '../domain/positions.js'
 import { computeCashLedger, computeReturns, type ReturnsResult } from '../domain/returns.js'
 import type { Lot, PortfolioResponse, Transaction } from '../domain/types.js'
 import { nameMap } from '../repo/instruments.js'
 import { allCashFlowInputs } from '../repo/cash-flows.js'
 import { listPlatforms } from '../repo/platforms.js'
-import { allLotInputs, distinctSymbols, listTransactions } from '../repo/transactions.js'
+import { allLotInputs, listTransactions } from '../repo/transactions.js'
 import { todayLocal } from '../util/date.js'
-import { getQuotes } from './quotes.js'
+import { getCachedQuotes, getQuotes } from './quotes.js'
 import { currentTwr, queueTodaySnapshot } from './snapshots.js'
 import { invalidateDailySnapshotsFrom } from '../repo/daily-snapshots.js'
 
@@ -25,12 +25,23 @@ function cashLedger(transactions: ReturnType<typeof allLotInputs>) {
   })
 }
 
+/** 未平仓标的允许联网更新；仅存在已清仓 lot 的标的只读本地行情。 */
+async function quotesForLots(lots: readonly Lot[], opts: { refresh?: boolean } = {}) {
+  const openSymbols = symbolsNeedingQuote(lots)
+  const openSet = new Set(openSymbols)
+  const closedOnlySymbols = [...new Set(
+    lots.filter((lot) => !openSet.has(lot.symbol)).map((lot) => lot.symbol),
+  )]
+  const cached = getCachedQuotes(closedOnlySymbols)
+  const current = await getQuotes(openSymbols, opts)
+  return new Map([...cached, ...current])
+}
+
 /** 组合总览：读全量流水 → 算持仓 → 套行情 → 合上现金 → 聚合 */
 export async function getPortfolio(opts: { refresh?: boolean } = {}): Promise<PortfolioResponse> {
   const transactions = allLotInputs()
   const lots = buildLots(transactions)
-  const symbols = [...new Set(lots.map((l) => l.symbol))]
-  const quotes = await getQuotes(symbols, { refresh: opts.refresh })
+  const quotes = await quotesForLots(lots, { refresh: opts.refresh })
   const portfolio = aggregate({
     lots,
     quotes,
@@ -85,7 +96,8 @@ export async function getHoldingDetail(symbol: string): Promise<HoldingDetail> {
   const transactions = allLotInputs()
   const allLots: Lot[] = buildLots(transactions)
   const targetLots = allLots.filter((l) => l.symbol === symbol)
-  const quotes = await getQuotes(targetLots.length ? [symbol] : [])
+  // targetLots 非空只说明这只票有过流水；清仓后的市值恒为 0，不必再抓价。
+  const quotes = await quotesForLots(targetLots)
   const result = aggregate({
     // 覆盖状态依赖同平台正股和现金，必须用完整组合计算后再取目标合约。
     lots: allLots,
@@ -102,9 +114,11 @@ export async function getHoldingDetail(symbol: string): Promise<HoldingDetail> {
   return { holding, transactions: items }
 }
 
-/** 强制刷新全部出现过的标的行情 */
+/** 强制刷新当前持仓的行情 */
 export async function refreshAllQuotes(): Promise<{ refreshed: number; failed: string[] }> {
-  const symbols = distinctSymbols()
+  // 不用「出现过的全部代码」：那会把多年来清仓的股票和早已到期的期权合约一起重抓，
+  // 结果没有任何地方会用到，还要用户在刷新按钮上干等。
+  const symbols = symbolsNeedingQuote(buildLots(allLotInputs()))
   const quotes = await getQuotes(symbols, { refresh: true })
   const failed = symbols.filter((s) => quotes.get(s)?.stale || quotes.get(s)?.price === null)
   invalidateDailySnapshotsFrom(todayLocal())
