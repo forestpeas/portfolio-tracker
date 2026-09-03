@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { dbPath, migrate } from './db/index.js'
 import { cashFlowsRouter } from './routes/cash-flows.js'
+import { cryptoRouter } from './routes/crypto.js'
 import { platformsRouter } from './routes/platforms.js'
 import { portfolioRouter } from './routes/portfolio.js'
 import { quotesRouter, symbolsRouter } from './routes/quotes.js'
@@ -32,6 +33,7 @@ app.use('/api/portfolio', portfolioRouter)
 app.use('/api/quotes', quotesRouter)
 app.use('/api/symbols', symbolsRouter)
 app.use('/api/snapshots', snapshotsRouter)
+app.use('/api/crypto', cryptoRouter)
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: '接口不存在' })

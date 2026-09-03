@@ -915,6 +915,23 @@ a:focus-visible {
   background: transparent;
 }
 
+/* 侧栏卡片只有 254px 内容宽，而「日期 + 币种数 + 总值 + 两个按钮」按默认
+ * 单元格内边距要 288px，多出来的部分直接被卡片裁掉——编辑和删除按钮点不到。
+ * 左右内边距再收一档、操作列贴着按钮走，整张表就落回卡片里了。
+ * 只对带操作列的紧凑表生效：末列是数字的那些表去掉右内边距会贴到卡片边上。 */
+.table--compact--actions thead th,
+.table--compact--actions tbody td {
+  padding-left: var(--s-3);
+  padding-right: var(--s-3);
+}
+
+.table--compact--actions tbody td:last-child,
+.table--compact--actions thead th:last-child {
+  padding-left: 0;
+  padding-right: 0;
+  width: 1px;
+}
+
 /* 区块标题后面的计数，比标题淡一档 */
 .section-head__count {
   font-size: var(--t-small);
@@ -2758,5 +2775,117 @@ tbody td:first-child .tx-cell {
   .manual-history__note {
     grid-column: 1 / -1;
     white-space: normal;
+  }
+}
+
+/* --- 加密货币：快照录入的币种行 ---
+ *
+ * 「币种 + 数量 + 单价」是可重复的一组，不是三个独立字段，所以不走 .form-grid：
+ * 那套两列网格会把同一个币的三个格拆到不同行上，用户得自己认哪三格是一组。
+ * 这里用固定四列网格 + 一行一个币，列头只出现一次，整块读起来是一张小表。 */
+.crypto-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin-top: var(--s-6);
+}
+
+/* 列头。字号压到 --t-micro：它标的是下面每一格填什么，
+ * 不该和 .field__label 一样重——那会读成四个并列的表单字段。 */
+.crypto-rows__head,
+.crypto-rows__row {
+  display: grid;
+  /* 币种给固定宽：代码最长 5 个字符，给多了后面两个数字框就挤了。
+   * 数量和单价平分剩余宽度，删除按钮按内容宽。 */
+  grid-template-columns: 120px minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--s-4);
+  align-items: center;
+}
+
+.crypto-rows__head {
+  font-size: var(--t-micro);
+  color: var(--text-faint);
+  /* 列头的第四格是空的，宽度会塌成 0，而行里那格是 28px 的删除按钮，
+   * 于是前三列跟着错位。这里把第四轨钉成同样的 28px。
+   * 也不加左右 padding：加了整排列头就整体偏出输入框几个像素。 */
+  grid-template-columns: 120px minmax(0, 1fr) minmax(0, 1fr) 28px;
+}
+
+.crypto-rows__add {
+  align-self: flex-start;
+  margin-top: var(--s-2);
+}
+
+/* --- 加密货币：提交前的总值预览 ---
+ *
+ * 不是装饰。快照一旦存下去，当时的价格就再也补不回来（本模块不抓历史行情），
+ * 所以「哪个币没取到价」必须在按下保存之前说出来。用凹陷底色和上面的输入区
+ * 分开：它是系统算给你看的，不是你填的。 */
+.crypto-preview {
+  margin-top: var(--s-6);
+  padding: var(--s-5) var(--s-6);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.crypto-preview__total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-5);
+  font-size: var(--t-small);
+  color: var(--text-faint);
+}
+
+.crypto-preview__total strong {
+  font-size: var(--t-lead);
+  font-weight: 640;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.crypto-preview__rows {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--s-4);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--border);
+}
+
+/* 币种 · 数量 · 单价 · 价值。后三列右对齐成三条竖直基线，
+ * 缺价的行才会在扫视时自己跳出来。 */
+.crypto-preview__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, minmax(0, 1fr));
+  gap: var(--s-4);
+  padding: var(--s-2) 0;
+  font-size: var(--t-small);
+  color: var(--text-dim);
+}
+
+.crypto-preview__row > span:not(:first-child) {
+  text-align: right;
+}
+
+/* 缺价提示紧跟在明细下面：上面刚指出哪一行是空的，这里说该怎么办 */
+.crypto-preview .alert {
+  margin: var(--s-5) 0 0;
+}
+
+@media (max-width: 560px) {
+  /* 窄屏四列会把币种输入框压到只剩两三个字符宽。
+   * 改成两行：币种独占一行（它决定后面填什么），数量和单价并排。 */
+  .crypto-rows__head {
+    display: none;
+  }
+  .crypto-rows__row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    row-gap: var(--s-3);
+    padding-bottom: var(--s-4);
+    border-bottom: 1px solid var(--border);
+  }
+  .crypto-rows__row > :first-child {
+    grid-column: 1 / -1;
   }
 }

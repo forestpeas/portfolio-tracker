@@ -481,3 +481,105 @@ export interface SnapshotRebuildResult {
   queued: boolean
   building: boolean
 }
+
+// ---- 加密货币 ----
+//
+// 与股票的类型完全分开。加密这边持仓不是从交易流水重放出来的，而是用户手记的快照，
+// 因此没有成本价、没有已实现/未实现盈亏、没有分平台，只有一个收益率口径。
+
+export type CryptoCashFlowType = 'DEPOSIT' | 'WITHDRAW'
+
+export interface CryptoCashFlow {
+  id: number
+  type: CryptoCashFlowType
+  /** 正数，方向看 type */
+  amount: number
+  date: string
+  note: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CryptoSnapshotHolding {
+  /** 裸币种符号，如 BTC，不带 -USD */
+  symbol: string
+  quantity: number
+  /** 记录当时的单价。当时也没取到价时为 null，不是 0 */
+  frozenPrice: number | null
+}
+
+export interface CryptoSnapshot {
+  id: number
+  date: string
+  note: string | null
+  holdings: CryptoSnapshotHolding[]
+  /** 按记录当时的价格算出的总值。与当前总资产口径不同，两者不能相减 */
+  frozenValue: number
+  /** 有币种当时没取到价时为 false，frozenValue 只是一个下限 */
+  frozenComplete: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CryptoHolding {
+  symbol: string
+  name: string | null
+  quantity: number
+  price: number | null
+  /** 取不到价时为 null，界面上必须显示成「未取到价」而不是 $0 */
+  value: number | null
+  weight: number | null
+  isManualPrice: boolean
+  manualSetAt: string | null
+  quoteStale: boolean
+  quoteFetchedAt: string | null
+  /** 在内置清单内，即有自动行情；清单外的币种只能手填单价 */
+  hasAutoQuote: boolean
+}
+
+/** 收益率算不出来的原因。后端不返回 NaN，只返回 null 加原因 */
+export type CryptoReturnUnavailable = 'NO_CONTRIBUTION' | 'NEGATIVE_CONTRIBUTION' | 'NO_SNAPSHOT'
+
+export interface CryptoOverview {
+  snapshotDate: string | null
+  snapshotId: number | null
+  /** 最新快照的数量 × 实时价 */
+  totalAssets: number | null
+  /** 所有持有中的币种都取到了价 */
+  complete: boolean
+  missingPriceCount: number
+  deposit: number
+  withdraw: number
+  netContribution: number
+  netGain: number | null
+  returnRate: number | null
+  returnUnavailable: CryptoReturnUnavailable | null
+  holdings: CryptoHolding[]
+  quotesUpdatedAt: string | null
+}
+
+export interface CryptoAssetOption {
+  symbol: string
+  name: string
+}
+
+export interface CryptoSnapshotPreview {
+  total: number
+  complete: boolean
+  /** 取不到价的币种。提交前是唯一能发现并手填的时机 */
+  missingSymbols: string[]
+  rows: { symbol: string; quantity: number; price: number | null; value: number | null }[]
+}
+
+export interface CryptoQuote {
+  symbol: string
+  name: string | null
+  price: number | null
+  prevClose: number | null
+  marketTime: string | null
+  fetchedAt: string | null
+  source: string | null
+  isManual: boolean
+  manualSetAt: string | null
+  stale: boolean
+}

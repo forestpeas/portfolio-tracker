@@ -2,6 +2,13 @@ import type {
   AccountType,
   CashFlow,
   CashFlowType,
+  CryptoAssetOption,
+  CryptoCashFlow,
+  CryptoCashFlowType,
+  CryptoOverview,
+  CryptoQuote,
+  CryptoSnapshot,
+  CryptoSnapshotPreview,
   FundsOverview,
   ManualHistoricalPrice,
   Platform,
@@ -207,6 +214,48 @@ export const api = {
     request<{ items: SymbolSearchResult[] }>(`/symbols/search?q=${encodeURIComponent(q)}`).then(
       (r) => r.items,
     ),
+
+  // 加密货币。与股票走完全独立的一套接口，不共用行情、持仓、出入金
+  getCryptoOverview: (refresh = false) =>
+    request<CryptoOverview>(`/crypto/overview${refresh ? '?refresh=1' : ''}`),
+  listCryptoCashFlows: () =>
+    request<{ items: CryptoCashFlow[] }>('/crypto/cash-flows').then((r) => r.items),
+  createCryptoCashFlow: (input: CryptoCashFlowInput) =>
+    request<CryptoCashFlow>('/crypto/cash-flows', { method: 'POST', body: body(input) }),
+  updateCryptoCashFlow: (id: number, input: CryptoCashFlowInput) =>
+    request<CryptoCashFlow>(`/crypto/cash-flows/${id}`, { method: 'PATCH', body: body(input) }),
+  deleteCryptoCashFlow: (id: number) =>
+    request<void>(`/crypto/cash-flows/${id}`, { method: 'DELETE' }),
+
+  listCryptoSnapshots: () =>
+    request<{ items: CryptoSnapshot[] }>('/crypto/snapshots').then((r) => r.items),
+  /**
+   * 提交前先算一遍总值。缺价的币种必须在这一步暴露出来——快照存下去之后
+   * 当时的价格就再也补不回来了，本模块不抓历史行情。
+   */
+  previewCryptoSnapshot: (holdings: CryptoHoldingInput[]) =>
+    request<CryptoSnapshotPreview>('/crypto/snapshots/preview', {
+      method: 'POST',
+      body: body({ holdings }),
+    }),
+  createCryptoSnapshot: (input: CryptoSnapshotInput) =>
+    request<CryptoSnapshot>('/crypto/snapshots', { method: 'POST', body: body(input) }),
+  /** 整份替换持仓，不做增量合并——快照记的是整体状态，删掉的行就该消失 */
+  updateCryptoSnapshot: (id: number, input: CryptoSnapshotInput) =>
+    request<CryptoSnapshot>(`/crypto/snapshots/${id}`, { method: 'PUT', body: body(input) }),
+  deleteCryptoSnapshot: (id: number) => request<void>(`/crypto/snapshots/${id}`, { method: 'DELETE' }),
+
+  searchCryptoAssets: (q: string) =>
+    request<{ items: CryptoAssetOption[] }>(`/crypto/search?q=${encodeURIComponent(q)}`).then(
+      (r) => r.items,
+    ),
+  setCryptoManualPrice: (symbol: string, price: number) =>
+    request<CryptoQuote>(`/crypto/quotes/${encodeURIComponent(symbol)}/manual-price`, {
+      method: 'PUT',
+      body: body({ price }),
+    }),
+  clearCryptoManualPrice: (symbol: string) =>
+    request<void>(`/crypto/quotes/${encodeURIComponent(symbol)}/manual-price`, { method: 'DELETE' }),
 }
 
 export interface TransactionInput {
@@ -236,4 +285,25 @@ export interface CashFlowInput {
   amount: number
   date: string
   note: string | null
+}
+
+/** 加密出入金。没有 platformId——本模块不分交易所、不分钱包 */
+export interface CryptoCashFlowInput {
+  type: CryptoCashFlowType
+  amount: number
+  date: string
+  note: string | null
+}
+
+export interface CryptoHoldingInput {
+  symbol: string
+  quantity: number
+  /** 手填单价。填了就用它，不再去问行情；不填则后端按取价优先级自动取 */
+  manualPrice?: number | null
+}
+
+export interface CryptoSnapshotInput {
+  date: string
+  note: string | null
+  holdings: CryptoHoldingInput[]
 }

@@ -10,10 +10,11 @@
 - **真实回报率** —— XIRR（按天贴现的年化）、简单收益率、TWR 三个口径并列
 - **单腿期权** —— 买方卖方都支持，开平仓四个方向显式区分，含备兑与现金担保的覆盖状态
 - **每日净值快照** —— 对标 SPY / QQQ 的收益曲线与五个固定区间收益
+- **加密货币** —— 独立一页，手记持仓快照 + 出入金，不算成本不记逐笔流水
 - **自动行情** —— 实时价自动抓取，也可以手动改价
 - **单文件数据** —— 一个 SQLite 文件，复制走就是完整备份
 
-当前范围：美股、USD。交易记买入 / 卖出 / 现金分红 / 已归属股权激励 / 拆股合股 / 单腿期权，资金记入金 / 出金 / 利息 / 账户费用。不做多用户、云同步、券商 API 直连和下单。
+当前范围：美股、USD。交易记买入 / 卖出 / 现金分红 / 已归属股权激励 / 拆股合股 / 单腿期权，资金记入金 / 出金 / 利息 / 账户费用；加密货币走另一套快照式记账。不做多用户、云同步、券商 API 直连和下单。
 
 ![总览页](docs/screenshots/dashboard.png)
 
@@ -85,6 +86,8 @@ npm run build && npm start   # http://localhost:5174
 
 **算不出来的数字显示原因，不显示 `—`。** XIRR 和 TWR 各有几种算不出的情形（缺快照、缺行情、缺口跨了入金、期初净值非正、后台正在重建……），要做的事完全不同，一个占位符会让人猜。
 
+**加密货币是另一本账，和股票不合并。** 它不记逐笔买卖，只记「现在各有多少个」的持仓快照和出入金；没有成本价，也就没有已实现/浮动盈亏的拆分，收益率只有一个口径：`(当前总资产 − 净投入) ÷ 净投入`。总览页的总资产不包含加密持仓。最新那份快照按实时价估值，更早的快照按**记录当时的价格**估值并存下来——本系统不抓加密历史行情，那个价格删了就补不回来。
+
 完整的计算口径与界面约定见 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)，还没做的功能见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ---
@@ -122,8 +125,9 @@ portfolio-tracker/
 ├── scripts/                 # 开发编排、导入 CLI、演示数据种子
 ├── server/src/
 │   ├── db/                  # 连接、迁移（唯一的数据库驱动依赖点）
-│   ├── domain/              # 纯计算：持仓、收益率、期权、快照绩效，无 IO
-│   ├── services/            # 行情、历史行情、公司行动、快照、券商 CSV 适配
+│   ├── domain/              # 纯计算：持仓、收益率、期权、快照绩效、加密估值，无 IO
+│   ├── repo/                # 表读写
+│   ├── services/            # 行情、历史行情、公司行动、快照、加密、券商 CSV 适配
 │   └── routes/              # HTTP 接口
 └── web/src/                 # api / components / hooks / pages / styles.css / theme.ts
 ```
@@ -132,9 +136,9 @@ portfolio-tracker/
 
 几条开发上的约定：
 
-- **核心逻辑是纯函数**，不碰数据库不发请求：[positions.ts](server/src/domain/positions.ts)（流水 → 持仓）、[returns.ts](server/src/domain/returns.ts)（现金余额与 XIRR）、[options.ts](server/src/domain/options.ts)、[performance.ts](server/src/domain/performance.ts)。改口径先改这里，测试跑得起来再谈接线
+- **核心逻辑是纯函数**，不碰数据库不发请求：[positions.ts](server/src/domain/positions.ts)（流水 → 持仓）、[returns.ts](server/src/domain/returns.ts)（现金余额与 XIRR）、[options.ts](server/src/domain/options.ts)、[performance.ts](server/src/domain/performance.ts)、[crypto.ts](server/src/domain/crypto.ts)。改口径先改这里，测试跑得起来再谈接线
 - **数据库操作全部收在** [server/src/db/index.ts](server/src/db/index.ts)，换驱动只改这一处
-- **改表结构**在 `server/src/db/migrations/` 新建 `013_xxx.sql`（目前到 `012`），启动时按文件名顺序自动执行。SQLite 改不掉 CHECK 约束，遇到要改约束的照 [002_dividend.sql](server/src/db/migrations/002_dividend.sql) 那样重建表——重建后索引会一起没掉，要在同一个文件里补回来
+- **改表结构**在 `server/src/db/migrations/` 新建 `015_xxx.sql`（目前到 `014`），启动时按文件名顺序自动执行。SQLite 改不掉 CHECK 约束，遇到要改约束的照 [002_dividend.sql](server/src/db/migrations/002_dividend.sql) 那样重建表——重建后索引会一起没掉，要在同一个文件里补回来
 - **颜色一律走 token**，都在 [web/src/styles.css](web/src/styles.css) 顶部，两套主题是同一组 token 的不同取值。新增颜色不要在样式里写死色值，否则换主题就会瞎掉
 - **演示数据是脚本生成的**（[scripts/seed-demo.mts](scripts/seed-demo.mts)）而不是一个 `.db` 文件，日期相对今天算、行情实时抓，所以不会随时间腐坏
 
@@ -144,7 +148,16 @@ portfolio-tracker/
 
 备份就是复制 `data/` 整个目录。SQLite 用了 WAL 模式，所以**要么先停止服务再复制，要么把 `-wal` 和 `-shm` 文件一起复制**——服务运行时 `.db` 本身可能只有几 KB，内容全在 `-wal` 里，单独复制会得到一个空库。
 
-不会有任何持仓数据离开你的电脑。只有行情抓取会向外发请求，内容仅包含股票代码（不含 OCC 期权代码、持仓数量、成本）。服务默认只监听 `localhost`。
+不会有任何持仓数据离开你的电脑。只有行情抓取会向外发请求，内容仅包含股票代码或币种代码（不含 OCC 期权代码、持仓数量、成本、持仓快照、出入金金额）。服务默认只监听 `localhost`。
+
+**库结构漂移了怎么办。** 在各自带迁移的分支之间来回切换，可能让库停在一个任何迁移文件都产生不出来的状态：一个分支的表结构留在库里，`_migrations` 里也留着对方的文件名。迁移器只按文件名判断是否执行过，这两样都不会被自动纠正，也不会有任何东西报错。
+
+```bash
+npx tsx scripts/rebuild-db.mts          # 预演，列出差异，什么都不写
+npx tsx scripts/rebuild-db.mts --yes    # 真的重建
+```
+
+做的事是拿干净的迁移文件生成一个新库、把数据搬过去、扔掉旧壳，结束后 `_migrations` 恰好等于迁移目录的内容。**先停掉 `npm run dev`**——库被占着换不了名，脚本会直接拒绝执行。原库会先备份成 `portfolio-before-rebuild-<日期>.db`，行数与外键校验不过就中止，原库不动。
 
 ---
 
@@ -156,7 +169,7 @@ portfolio-tracker/
 
 **`better-sqlite3` 安装失败** —— 原生模块，Node 22 + Windows x64 有官方预编译包。卡住先检查 Node 版本是否 ≥ 22。
 
-**行情抓不到** —— 用的是公开的非官方接口，可能临时失效。先试试「刷新行情」，不行就手动改价顶一下，或者在 `server/src/services/quote-sources.ts` 的 `SOURCES` 数组里加一个源。
+**行情抓不到** —— 用的是公开的非官方接口，可能临时失效。先试试「刷新行情」，不行就手动改价顶一下，或者在 `server/src/services/quote-sources.ts` 的 `SOURCES` 数组里加一个源。加密货币走的是另一份 `crypto-quote-sources.ts`，别把币种源塞进股票那个数组——`SOL`、`LINK` 这些代码在股票市场上是另外的公司。
 
 **导入后数字对不上券商** —— 先看导入时打印的对账行。持仓股数不对多半是导出文件缺了更早的买卖，把完整历史那份也导一遍（重复的会自动跳过）。
 

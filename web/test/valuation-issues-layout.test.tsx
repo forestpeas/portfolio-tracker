@@ -19,6 +19,30 @@ import { snapshotSeries, valuationIssue } from './fixtures'
  */
 const CSS = readFileSync(join(process.cwd(), 'src/styles.css'), 'utf8')
 
+/**
+ * 取出包含某条选择器的那个 @media 块。
+ *
+ * 不能按「最后一个 560px 断点」定位：同一个断点下可以有好几块互不相干的规则，
+ * 新增一块就会把这里指到别处去，测试红了却和被测的东西毫无关系。
+ * 按大括号配对切出完整块，断言才只依赖自己关心的那一块。
+ */
+function mediaBlockContaining(query: string, selector: string): string {
+  for (let at = CSS.indexOf(query); at !== -1; at = CSS.indexOf(query, at + 1)) {
+    const open = CSS.indexOf('{', at)
+    let depth = 0
+    for (let i = open; i < CSS.length; i++) {
+      if (CSS[i] === '{') depth++
+      else if (CSS[i] === '}' && --depth === 0) {
+        const block = CSS.slice(open, i + 1)
+        if (block.includes(selector)) return block
+        at = i
+        break
+      }
+    }
+  }
+  return ''
+}
+
 function renderIssues(data = snapshotSeries({ valuationIssues: [valuationIssue()] })) {
   return render(
     <ValuationIssues data={data} onRebuild={vi.fn()} rebuilding={false} onChanged={vi.fn()} />,
@@ -43,7 +67,7 @@ describe('窄屏可读', () => {
   })
 
   it('手工价列表在 560px 以下把备注放到独立一行', () => {
-    const narrow = CSS.slice(CSS.lastIndexOf('@media (max-width: 560px)'))
+    const narrow = mediaBlockContaining('@media (max-width: 560px)', '.manual-history__note')
     expect(narrow).toMatch(/\.manual-history__note\s*\{[^}]*grid-column:\s*1 \/ -1/)
     expect(narrow).toMatch(/\.manual-history__note\s*\{[^}]*white-space:\s*normal/)
   })

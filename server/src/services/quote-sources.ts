@@ -33,7 +33,7 @@ export interface QuoteSource {
 const headers = { 'User-Agent': UA, Accept: 'application/json' }
 
 /** "$206.84" / "1,234.56" / "+11.36" → 数字；无法解析返回 null */
-function parseNum(v: unknown): number | null {
+export function parseNum(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null
   if (typeof v !== 'string') return null
   const cleaned = v.replace(/[$,%\s+]/g, '').replace(/,/g, '')
@@ -42,7 +42,7 @@ function parseNum(v: unknown): number | null {
   return Number.isFinite(n) ? n : null
 }
 
-async function getJson(url: string): Promise<unknown> {
+export async function getJson(url: string): Promise<unknown> {
   const res = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json()
@@ -130,7 +130,7 @@ const nasdaqSource: QuoteSource = {
 /** 按优先级排列，前面的源拿不到的代码才交给后面的源 */
 const SOURCES: QuoteSource[] = [cnbcSource, nasdaqSource]
 
-function chunk<T>(items: readonly T[], size: number): T[][] {
+export function chunk<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
   return out

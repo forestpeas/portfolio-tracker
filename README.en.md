@@ -10,10 +10,11 @@ See stock holdings scattered across multiple brokerages in one place. Runs local
 - **Real rate of return** — XIRR (annualized, discounted by day), simple return, and TWR side by side
 - **Single-leg options** — long and short, with open/close direction always explicit, plus covered-call / cash-secured-put coverage status
 - **Daily NAV snapshots** — a return curve benchmarked against SPY / QQQ, and five fixed period returns
+- **Crypto** — its own page: hand-recorded holding snapshots plus deposits and withdrawals, with no cost basis and no per-trade ledger
 - **Automatic quotes** — live prices are fetched for you, and you can always override a price by hand
 - **One file of data** — a single SQLite file; copy it and you have a complete backup
 
-Current scope: US equities, USD. Transactions cover buy / sell / cash dividend / vested equity award / split / single-leg options; cash flows cover deposit / withdrawal / interest / account fee. Explicitly out of scope: multiple users, cloud sync, broker API integration, and placing orders.
+Current scope: US equities, USD. Transactions cover buy / sell / cash dividend / vested equity award / split / single-leg options; cash flows cover deposit / withdrawal / interest / account fee; crypto uses a separate snapshot-based ledger. Explicitly out of scope: multiple users, cloud sync, broker API integration, and placing orders.
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
@@ -85,6 +86,8 @@ Most of the UI explains itself. These are the parts that trip people up:
 
 **Numbers that can't be computed show the reason, not `—`.** XIRR and TWR each have several distinct failure modes (no snapshots yet, missing quotes, a gap spanning a deposit, a non-positive starting NAV, a rebuild in progress…). They call for completely different actions, and a single placeholder would leave you guessing.
 
+**Crypto is a separate ledger and is never merged with stocks.** It records no individual trades — only snapshots of "how much of each coin I hold right now" plus deposits and withdrawals. There is no cost basis, hence no realized/unrealized split, and exactly one return metric: `(current total assets − net contribution) ÷ net contribution`. Total assets on the Dashboard excludes crypto. The latest snapshot is valued at live prices; earlier ones are valued at **the prices captured when they were recorded** and stored — this system does not fetch historical crypto quotes, so once those are deleted they can't be recovered.
+
 Full calculation definitions and UI conventions are in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) (Chinese); upcoming work is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
@@ -122,8 +125,9 @@ portfolio-tracker/
 ├── scripts/                 # dev orchestration, import CLI, demo data seed
 ├── server/src/
 │   ├── db/                  # connection and migrations (the only place the driver is touched)
-│   ├── domain/              # pure math: positions, returns, options, snapshot performance. No IO
-│   ├── services/            # quotes, historical quotes, corporate actions, snapshots, broker CSV adapters
+│   ├── domain/              # pure math: positions, returns, options, snapshot performance, crypto valuation. No IO
+│   ├── repo/                # table reads and writes
+│   ├── services/            # quotes, historical quotes, corporate actions, snapshots, crypto, broker CSV adapters
 │   └── routes/              # HTTP endpoints
 └── web/src/                 # api / components / hooks / pages / styles.css / theme.ts
 ```
@@ -132,9 +136,9 @@ Stack: Node 22, Express 4 + TypeScript, SQLite via `better-sqlite3` (WAL mode), 
 
 A few working conventions:
 
-- **The core logic is pure functions** that touch neither the database nor the network: [positions.ts](server/src/domain/positions.ts) (transactions → positions), [returns.ts](server/src/domain/returns.ts) (cash ledger and XIRR), [options.ts](server/src/domain/options.ts), [performance.ts](server/src/domain/performance.ts). Change definitions here first, get the tests passing, then wire it up
+- **The core logic is pure functions** that touch neither the database nor the network: [positions.ts](server/src/domain/positions.ts) (transactions → positions), [returns.ts](server/src/domain/returns.ts) (cash ledger and XIRR), [options.ts](server/src/domain/options.ts), [performance.ts](server/src/domain/performance.ts), [crypto.ts](server/src/domain/crypto.ts). Change definitions here first, get the tests passing, then wire it up
 - **All database access is confined to** [server/src/db/index.ts](server/src/db/index.ts); swapping drivers means changing that one file
-- **To change the schema**, add `013_xxx.sql` under `server/src/db/migrations/` (the latest is `012`); they run in filename order at startup. SQLite can't alter a CHECK constraint, so rebuild the table as [002_dividend.sql](server/src/db/migrations/002_dividend.sql) does — and note that rebuilding drops the indexes, which must be recreated in the same file
+- **To change the schema**, add `015_xxx.sql` under `server/src/db/migrations/` (the latest is `014`); they run in filename order at startup. SQLite can't alter a CHECK constraint, so rebuild the table as [002_dividend.sql](server/src/db/migrations/002_dividend.sql) does — and note that rebuilding drops the indexes, which must be recreated in the same file
 - **Every color goes through a token** at the top of [web/src/styles.css](web/src/styles.css); the two themes are the same tokens with different values. Never hardcode a color in a style rule, or the other theme will break
 - **Demo data is generated by a script** ([scripts/seed-demo.mts](scripts/seed-demo.mts)) rather than a checked-in `.db`, with dates relative to today and quotes fetched live, so it doesn't rot over time
 
@@ -144,7 +148,16 @@ A few working conventions:
 
 Backing up means copying the whole `data/` directory. SQLite runs in WAL mode, so **either stop the service before copying, or copy the `-wal` and `-shm` files along with it** — while the service is running, the `.db` file itself may be only a few KB with everything still in the `-wal`, and copying it alone yields an empty database.
 
-No holdings data ever leaves your computer. The only outbound requests are quote fetches, and they contain nothing but ticker symbols (no OCC option symbols, quantities, or cost data). The server listens on `localhost` only.
+No holdings data ever leaves your computer. The only outbound requests are quote fetches, and they contain nothing but ticker and coin symbols (no OCC option symbols, quantities, cost data, holding snapshots, or deposit and withdrawal amounts). The server listens on `localhost` only.
+
+**If the schema drifts.** Switching back and forth between branches that each carry their own migrations can leave the database in a state no set of migration files would produce: one branch's table structure stays behind, and its filenames stay in `_migrations`. The runner only checks filenames, so neither is corrected automatically and nothing reports an error.
+
+```bash
+npx tsx scripts/rebuild-db.mts          # dry run: list the differences, write nothing
+npx tsx scripts/rebuild-db.mts --yes    # actually rebuild
+```
+
+It builds a fresh database from the migration files, moves the data across, and discards the old shell; afterwards `_migrations` matches the migrations directory exactly. **Stop `npm run dev` first** — a database held open can't be renamed, and the script refuses to run. The original is backed up to `portfolio-before-rebuild-<date>.db` first, and the run aborts leaving it untouched if the row-count or foreign-key checks don't pass.
 
 ---
 
@@ -156,7 +169,7 @@ No holdings data ever leaves your computer. The only outbound requests are quote
 
 **`better-sqlite3` fails to install** — it's a native module; Node 22 + Windows x64 has official prebuilt binaries. If it hangs, check that your Node version is ≥ 22.
 
-**Quotes aren't loading** — the sources are public unofficial endpoints and can break temporarily. Try "Refresh quotes" first; failing that, override the price by hand, or add a source to the `SOURCES` array in `server/src/services/quote-sources.ts`.
+**Quotes aren't loading** — the sources are public unofficial endpoints and can break temporarily. Try "Refresh quotes" first; failing that, override the price by hand, or add a source to the `SOURCES` array in `server/src/services/quote-sources.ts`. Crypto uses a separate `crypto-quote-sources.ts` — don't add coin sources to the stock array, since symbols like `SOL` and `LINK` belong to different companies on the stock market.
 
 **Numbers don't match my broker after an import** — start with the reconciliation line printed during the import. If share counts are off, the export is usually missing earlier trades; import the full-history file too (duplicates are skipped automatically).
 
