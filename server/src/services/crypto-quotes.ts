@@ -4,7 +4,7 @@
  * 与股票的 quotes 服务同构（15 分钟缓存、手动价优先、抓不到退回旧价标 stale），
  * 但读写各自的表、走各自的源。不共用的理由不只是代码撞车（SOL 既是 Solana 也是
  * 美股 Emeren，LINK 既是 Chainlink 也是 Interlink Electronics），更是取价链不同：
- * 加密只有 CNBC 一个源，也不抓历史行情。
+ * 加密以 CNBC 为主、Binance 补充其平台资产，也不抓历史行情。
  */
 
 import { db, nowIso } from '../db/index.js'

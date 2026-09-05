@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS crypto_snapshot_holdings (
 -- 加密行情缓存，每币种一行。manual_price 非空时始终优先于抓取价。
 --
 -- 与股票的 quotes 分表，不只是为了躲开 SOL / LINK 的代码撞车：两边的取价链路完全不同，
--- 加密只有 CNBC 一个源，Nasdaq 备源对币种一律返回「Symbol not exists」。
+-- 加密以 CNBC 为主、Binance 补充其平台资产；Nasdaq 对币种一律返回「Symbol not exists」。
 --
 -- name 直接存在这里，不另建 instruments：加密没有交易所、没有 multiplier、没有到期日，
 -- 一张只有 symbol 和 name 两列的元信息表不值得存在。

@@ -391,7 +391,7 @@ test('币种候选只在内置清单里匹配，代码前缀优先', async () =>
   assert.equal(result.body.items[0].name, 'Bitcoin')
 
   const all = await json('/api/crypto/search')
-  assert.equal(all.body.items.length, 20)
+  assert.equal(all.body.items.length, 22)
   // 裸符号，不带 -USD
   assert.equal(
     all.body.items.every((i: any) => !i.symbol.includes('-')),
