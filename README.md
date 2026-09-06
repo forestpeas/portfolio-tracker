@@ -88,7 +88,7 @@ npm run build && npm start   # http://localhost:5174
 
 **加密货币是另一本账，和股票不合并。** 它不记逐笔买卖，只记「现在各有多少个」的持仓快照和出入金；没有成本价，也就没有已实现/浮动盈亏的拆分，收益率只有一个口径：`(当前总资产 − 净投入) ÷ 净投入`。总览页的总资产不包含加密持仓。最新那份快照按实时价估值，更早的快照按**记录当时的价格**估值并存下来——本系统不抓加密历史行情，那个价格删了就补不回来。
 
-完整的计算口径与界面约定见 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)，还没做的功能见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+当前行为与计算口径以代码和测试为准，重要设计理由写在相关代码的自解释注释中。可能要做的事项见 [待办](docs/ROADMAP.md)；[旧需求](docs/archive/REQUIREMENTS.md) 仅供历史参考，不再随功能更新。
 
 ---
 
@@ -120,7 +120,7 @@ npm run import -- "E:/investments/Schwab/txns.csv" -- --platform 嘉信 --yes --
 
 ```
 portfolio-tracker/
-├── docs/                    # REQUIREMENTS（口径与界面约定）、ROADMAP（含已交付归档）
+├── docs/                    # 简要待办、历史归档与截图
 ├── data/                    # SQLite 数据文件（git 忽略）：portfolio.db 真实、demo.db 演示
 ├── scripts/                 # 开发编排、导入 CLI、演示数据种子
 ├── server/src/
@@ -138,7 +138,7 @@ portfolio-tracker/
 
 - **核心逻辑是纯函数**，不碰数据库不发请求：[positions.ts](server/src/domain/positions.ts)（流水 → 持仓）、[returns.ts](server/src/domain/returns.ts)（现金余额与 XIRR）、[options.ts](server/src/domain/options.ts)、[performance.ts](server/src/domain/performance.ts)、[crypto.ts](server/src/domain/crypto.ts)。改口径先改这里，测试跑得起来再谈接线
 - **数据库操作全部收在** [server/src/db/index.ts](server/src/db/index.ts)，换驱动只改这一处
-- **改表结构**在 `server/src/db/migrations/` 新建 `015_xxx.sql`（目前到 `014`），启动时按文件名顺序自动执行。SQLite 改不掉 CHECK 约束，遇到要改约束的照 [002_dividend.sql](server/src/db/migrations/002_dividend.sql) 那样重建表——重建后索引会一起没掉，要在同一个文件里补回来
+- **改表结构**在 `server/src/db/migrations/` 新建序号大于现有迁移的 SQL 文件，启动时按文件名顺序自动执行。SQLite 改不掉 CHECK 约束，遇到要改约束的照 [002_dividend.sql](server/src/db/migrations/002_dividend.sql) 那样重建表——重建后索引会一起没掉，要在同一个文件里补回来
 - **颜色一律走 token**，都在 [web/src/styles.css](web/src/styles.css) 顶部，两套主题是同一组 token 的不同取值。新增颜色不要在样式里写死色值，否则换主题就会瞎掉
 - **演示数据是脚本生成的**（[scripts/seed-demo.mts](scripts/seed-demo.mts)）而不是一个 `.db` 文件，日期相对今天算、行情实时抓，所以不会随时间腐坏
 
