@@ -13,6 +13,7 @@ import { transactionsRouter } from './routes/transactions.js'
 import { snapshotsRouter } from './routes/snapshots.js'
 import { queueTodaySnapshot } from './services/snapshots.js'
 import { HttpError } from './util/http-error.js'
+import { allocationRouter, classificationsRouter, themesRouter } from './routes/allocation.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT ?? 5174)
@@ -34,6 +35,9 @@ app.use('/api/quotes', quotesRouter)
 app.use('/api/symbols', symbolsRouter)
 app.use('/api/snapshots', snapshotsRouter)
 app.use('/api/crypto', cryptoRouter)
+app.use('/api/allocation', allocationRouter)
+app.use('/api/asset-classifications', classificationsRouter)
+app.use('/api/asset-themes', themesRouter)
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: '接口不存在' })

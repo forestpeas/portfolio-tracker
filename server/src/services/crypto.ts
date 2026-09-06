@@ -15,7 +15,7 @@ import { listCryptoCashFlows } from '../repo/crypto-cash-flows.js'
 import { getLatestCryptoSnapshot } from '../repo/crypto-snapshots.js'
 import { roundMoney } from '../util/num.js'
 import { CRYPTO_ASSETS } from './crypto-quote-sources.js'
-import { getCryptoQuotes } from './crypto-quotes.js'
+import { getCachedCryptoQuotes, getCryptoQuotes } from './crypto-quotes.js'
 
 const AUTO_QUOTE_SYMBOLS = new Set(CRYPTO_ASSETS.map((a) => a.symbol))
 
@@ -25,7 +25,7 @@ const AUTO_QUOTE_SYMBOLS = new Set(CRYPTO_ASSETS.map((a) => a.symbol))
  * 最新快照永远按实时价算，不用记录时的价格——币价 7×24 波动，用户打开页面想看的
  * 是此刻这堆币值多少钱。历史快照才用当时冻结的价格，那个价格已经无从重算。
  */
-export async function getCryptoOverview(opts: { refresh?: boolean } = {}): Promise<CryptoOverview> {
+export async function getCryptoOverview(opts: { refresh?: boolean; cachedOnly?: boolean } = {}): Promise<CryptoOverview> {
   const snapshot = getLatestCryptoSnapshot()
   const flows = listCryptoCashFlows()
   const { deposit, withdraw, netContribution } = computeNetContribution(flows)
@@ -47,7 +47,7 @@ export async function getCryptoOverview(opts: { refresh?: boolean } = {}): Promi
     }
   }
 
-  const quotes = await getCryptoQuotes(
+  const quotes = opts.cachedOnly ? getCachedCryptoQuotes(snapshot.holdings.map((h) => h.symbol)) : await getCryptoQuotes(
     snapshot.holdings.map((h) => h.symbol),
     opts,
   )

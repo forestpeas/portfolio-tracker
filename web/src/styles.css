@@ -380,6 +380,8 @@ a:focus-visible {
 
 /* 分段控件式导航：底色托住整组，选中项浮起来 */
 .topbar__nav {
+  min-width: 0;
+  overflow-x: auto;
   display: flex;
   gap: var(--s-1);
   padding: 3px;
@@ -389,6 +391,7 @@ a:focus-visible {
 }
 
 .topbar__link {
+  flex-shrink: 0;
   padding: var(--s-2) var(--s-5);
   border-radius: var(--radius-sm);
   color: var(--text-dim);
@@ -2204,9 +2207,7 @@ tbody td:first-child .tx-cell {
   }
 }
 
-/* 手机竖屏：品牌整个收起来。五个导航项加主题按钮本身就要 390px，
- * 再加「持仓管理」四个字顶栏会横向溢出。标签页标题已经写着应用名，
- * 这里让位给导航——导航是唯一没它就用不了的东西。 */
+/* 手机竖屏隐藏品牌，为可横向滚动的导航和主题按钮留出空间。 */
 @media (max-width: 480px) {
   .topbar__brand {
     display: none;

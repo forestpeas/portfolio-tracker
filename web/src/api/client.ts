@@ -1,3 +1,4 @@
+import type { AllocationResponse, ClassificationPatch, ClassificationResponse, AssetTheme } from '../allocation-types'
 import type {
   AccountType,
   CashFlow,
@@ -57,6 +58,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const body = (payload: unknown) => JSON.stringify(payload)
 
 export const api = {
+  getAllocation: (options: { refresh?: boolean; cachedOnly?: boolean } = {}) =>
+    request<AllocationResponse>(`/allocation${options.refresh ? '?refresh=1' : options.cachedOnly ? '?cached=1' : ''}`),
+  getAssetClassifications: () => request<ClassificationResponse>('/asset-classifications'),
+  patchAssetClassifications: (input: ClassificationPatch) => request<ClassificationResponse>('/asset-classifications', { method: 'PATCH', body: body(input) }),
+  createAssetTheme: (name: string) => request<AssetTheme>('/asset-themes', { method: 'POST', body: body({ name }) }),
+  renameAssetTheme: (id: number, name: string) => request<AssetTheme>(`/asset-themes/${id}`, { method: 'PATCH', body: body({ name }) }),
+  deleteAssetTheme: (id: number) => request<void>(`/asset-themes/${id}`, { method: 'DELETE' }),
   // 平台
   listPlatforms: () => request<{ items: Platform[] }>('/platforms').then((r) => r.items),
   /** 不传 accountType 时后端按现金账户建 */

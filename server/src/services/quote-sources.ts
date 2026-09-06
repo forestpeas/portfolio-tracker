@@ -189,7 +189,10 @@ async function loadListing(): Promise<SymbolSearchResult[]> {
   if (listingCache && Date.now() - listingCache.at < LISTING_TTL_MS) return listingCache.rows
   const url = 'https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=25000&download=true'
   const json = (await getJson(url)) as { data?: { rows?: Record<string, unknown>[] } }
-  const rows = (json.data?.rows ?? [])
+  if (!Array.isArray(json?.data?.rows) || json.data.rows.length === 0) {
+    throw new Error('股票清单响应为空或格式不正确')
+  }
+  const rows = json.data.rows
     .filter((r) => typeof r.symbol === 'string')
     .map((r) => ({
       symbol: (r.symbol as string).trim().toUpperCase(),
@@ -198,9 +201,18 @@ async function loadListing(): Promise<SymbolSearchResult[]> {
       exchange: null,
       type: typeof r.sector === 'string' && r.sector ? (r.sector as string) : null,
     }))
+  if (rows.length === 0) throw new Error('股票清单没有有效代码')
   listingCache = { rows, at: Date.now() }
   console.log(`[quotes] 已缓存 ${rows.length} 条美股代码清单`)
   return rows
+}
+
+/** 精确匹配行业，不使用联想搜索的截断或模糊匹配结果。 */
+export async function lookupIndustries(symbols: readonly string[]): Promise<Map<string, string | null>> {
+  const wanted = new Set(symbols)
+  return new Map((await loadListing()).filter((r) => wanted.has(r.symbol)).map((r) => [
+    r.symbol, r.type && !/^(n\/a|na|none)$/i.test(r.type.trim()) ? r.type.trim() : null,
+  ]))
 }
 
 export async function searchSymbols(query: string): Promise<SymbolSearchResult[]> {

@@ -38,10 +38,10 @@ async function quotesForLots(lots: readonly Lot[], opts: { refresh?: boolean } =
 }
 
 /** 组合总览：读全量流水 → 算持仓 → 套行情 → 合上现金 → 聚合 */
-export async function getPortfolio(opts: { refresh?: boolean } = {}): Promise<PortfolioResponse> {
+export async function getPortfolio(opts: { refresh?: boolean; cachedOnly?: boolean } = {}): Promise<PortfolioResponse> {
   const transactions = allLotInputs()
   const lots = buildLots(transactions)
-  const quotes = await quotesForLots(lots, { refresh: opts.refresh })
+  const quotes = opts.cachedOnly ? getCachedQuotes(lots.map((lot) => lot.symbol)) : await quotesForLots(lots, { refresh: opts.refresh })
   const portfolio = aggregate({
     lots,
     quotes,

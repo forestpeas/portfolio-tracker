@@ -2,21 +2,20 @@ import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { useTheme } from './hooks/useTheme'
 import { IconMoon, IconSun } from './components/icons'
 import { Analysis } from './pages/Analysis'
+import { Allocation } from './pages/Allocation'
 import { Crypto } from './pages/Crypto'
 import { Dashboard } from './pages/Dashboard'
 import { Funds } from './pages/Funds'
 import { Transactions } from './pages/Transactions'
 import { Platforms } from './pages/Platforms'
 
-// 顺序即使用顺序：先看总览，再看分析（总览是「现在有多少」，分析是「怎么变过来的」，
-// 两页看的是同一笔钱），然后录流水，资金是流水的另一半（钱怎么进出的），
+// 先看总览和跨资产分布，再看股票收益分析，然后录流水；资金是流水的另一半（钱怎么进出的），
 // 平台管理是配置，放最后。
 //
-// 加密货币排在资金之后、平台管理之前：它是另一套完全独立的账（不共用行情、
-// 持仓、出入金），不能插进前四页那条股票动线里；但它是内容页而不是配置页，
-// 所以还是排在平台管理前面。
+// 加密货币保留独立账本入口，位于配置页之前；跨资产查看由资产分布统一承接。
 const NAV = [
   { to: '/dashboard', label: '总览' },
+  { to: '/allocation', label: '资产分布' },
   { to: '/analysis', label: '分析' },
   { to: '/transactions', label: '交易流水' },
   { to: '/funds', label: '资金' },
@@ -62,6 +61,7 @@ export function App() {
       <Routes>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/allocation" element={<Allocation />} />
         <Route path="/analysis" element={<Analysis />} />
         <Route path="/transactions" element={<Transactions />} />
         <Route path="/funds" element={<Funds />} />
