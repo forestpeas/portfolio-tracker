@@ -17,6 +17,12 @@
 .allocation-operator { font-size: 1.25rem; color: var(--text-faint); }
 .allocation-concentration { display: flex; flex-direction: column; gap: var(--s-3); font-size: var(--t-small); color: var(--text-dim); }
 .allocation-concentration strong { color: var(--text); margin-left: var(--s-4); font-weight: 500; }
+.allocation-pnl { padding-top: var(--s-6); border-top: 1px solid var(--border); }
+.allocation-pnl dl { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-6) var(--s-9); margin: 0; }
+.allocation-pnl dt { color: var(--text-dim); font-size: var(--t-small); margin-bottom: var(--s-3); }
+.allocation-pnl dd { margin: 0; font-size: 1.45rem; font-weight: 600; overflow-wrap: anywhere; }
+.allocation-pnl dl > div:first-child dd { font-size: 1.75rem; }
+.allocation-pnl p { margin: var(--s-4) 0 0; color: var(--text-dim); font-size: var(--t-small); line-height: 1.65; }
 .allocation-section-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: var(--s-4); }
 .allocation-section-head h2 { font-size: var(--t-body); font-weight: 600; margin: 0; }
 .allocation-section-head > span { color: var(--text-faint); font-size: var(--t-small); }

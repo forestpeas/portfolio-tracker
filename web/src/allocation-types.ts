@@ -80,6 +80,9 @@ export interface AllocationResponse {
     positiveAssets: number
     liabilities: number
     netAssets: number
+    stockPnl: number | null
+    cryptoPnl: number | null
+    totalPnl: number | null
     complete: boolean
     largestHolding: { id: string; symbol: string; value: number; weight: number | null } | null
     topFiveWeight: number | null

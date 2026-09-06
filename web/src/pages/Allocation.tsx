@@ -8,7 +8,7 @@ import { ErrorAlert } from '../components/ErrorAlert'
 import { EmptyState } from '../components/EmptyState'
 import { IconRefresh } from '../components/icons'
 import { errorMessage } from '../hooks/useAsyncData'
-import { formatMoney, formatPct, formatQty, formatTime } from '../utils/format'
+import { formatMoney, formatPct, formatQty, formatTime, pnlClass } from '../utils/format'
 import '../allocation.css'
 
 const KINDS: Record<AllocationKind, string> = {
@@ -124,6 +124,19 @@ export function Allocation() {
           <div className="allocation-net"><span>{summary!.complete ? '净资产' : '已估值净额'}</span><strong className="tnum">{formatMoney(summary!.netAssets)}</strong></div>
         </div>
         <div className="allocation-concentration"><span>最大持仓 <strong>{summary!.largestHolding?.symbol ?? '—'} <span className="tnum">{formatPct(summary!.largestHolding?.weight)}</span></strong></span><span>前五大持仓 <strong className="tnum">{formatPct(summary!.topFiveWeight)}</strong></span><span className="allocation-subtext">现金仓位不参与集中度排名</span></div>
+      </section>
+      <section className="allocation-pnl" aria-label="盈亏汇总">
+        <dl>
+          {([
+            ['总盈亏', summary!.totalPnl],
+            ['股票盈亏', summary!.stockPnl],
+            ['加密货币盈亏', summary!.cryptoPnl],
+          ] as const).map(([label, value]) => <div key={label}>
+            <dt>{label}</dt><dd className={`tnum ${pnlClass(value)} dir`}>{formatMoney(value, { sign: true })}</dd>
+          </div>)}
+        </dl>
+        <p>总盈亏 = 股票盈亏（含期权的浮动盈亏、已实现盈亏及分红）+ 加密货币净收益（当前资产 − 净投入）。</p>
+        {summary!.totalPnl === null && <p>暂无法计算总盈亏：请到{summary!.stockPnl === null && <Link to="/dashboard">股票总览</Link>}{summary!.stockPnl === null && summary!.cryptoPnl === null && '、'}{summary!.cryptoPnl === null && <Link to="/crypto">加密货币</Link>}检查行情与收益所需记录。</p>}
       </section>
       {data.issues.length > 0 && <section className="allocation-issues" aria-label="数据状态">
         <h2>{summary!.complete ? '数据范围' : '部分资产或负债尚未计入'}</h2>

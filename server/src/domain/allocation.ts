@@ -118,9 +118,14 @@ export function buildAllocation(input: AllocationInput): AllocationResponse {
   }
   const positions = assets.filter((a) => a.side === 'ASSET' && a.kind !== 'CASH' && a.value !== null)
   const largest = positions[0]
+  // 复用两本账的累计盈亏；缺价或收益未知时，不把部分金额当成合计。
+  const stockPnl = portfolio && !portfolio.summary.hasMissingPrice ? portfolio.summary.totalPnl : null
+  const cryptoPnl = crypto?.complete ? crypto.netGain : null
+  const totalPnl = stockPnl !== null && cryptoPnl !== null ? roundMoney(stockPnl + cryptoPnl) : null
   return {
     summary: {
       positiveAssets, liabilities, netAssets: roundMoney(positiveAssets - liabilities), complete: !issues.some((i) => i.affectsValuation),
+      stockPnl, cryptoPnl, totalPnl,
       largestHolding: largest ? { id: largest.id, symbol: largest.symbol, value: largest.value!, weight: largest.weight } : null,
       topFiveWeight: safeDiv(positions.slice(0, 5).reduce((s, a) => s + a.value!, 0), positiveAssets),
       cashWeight: safeDiv(assets.filter((a) => a.kind === 'CASH').reduce((s, a) => s + (a.value ?? 0), 0), positiveAssets),

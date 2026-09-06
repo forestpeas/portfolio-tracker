@@ -21,7 +21,7 @@ function group(id: string, label: string, rows: AllocationAsset[]): AllocationGr
 function overview(): AllocationResponse {
   const assets = [asset('STOCK:MSTR', 'STOCK', 300), asset('STOCK:CRCL', 'STOCK', 100), asset('CRYPTO:BTC', 'CRYPTO', 400), asset('STOCK:SGOV', 'CASH', 200, { themes: [cash] })]
   return {
-    summary: { positiveAssets: 1000, liabilities: 0, netAssets: 1000, complete: true, largestHolding: { id: 'CRYPTO:BTC', symbol: 'BTC', value: 400, weight: 0.4 }, topFiveWeight: 0.8, cashWeight: 0.2, stablecoinWeight: 0 },
+    summary: { positiveAssets: 1000, liabilities: 0, netAssets: 1000, stockPnl: 150, cryptoPnl: -25, totalPnl: 125, complete: true, largestHolding: { id: 'CRYPTO:BTC', symbol: 'BTC', value: 400, weight: 0.4 }, topFiveWeight: 0.8, cashWeight: 0.2, stablecoinWeight: 0 },
     assets, distributions: { assetType: [group('STOCK', '股票', assets.slice(0, 2)), group('CRYPTO', '加密资产', [assets[2]]), group('CASH', '现金仓位', [assets[3]])], theme: [group('1', theme.name, assets.slice(0, 3)), group('cash', cash.name, [assets[3]])] },
     issues: [], sources: { stocksUpdatedAt: null, cryptoUpdatedAt: null, cryptoSnapshotDate: '2026-09-01' },
   }
@@ -38,6 +38,18 @@ function mount(data = overview()) {
 }
 afterEach(() => vi.restoreAllMocks())
 describe('资产分布', () => {
+  it('展示带盈亏符号的合计与两本账明细，未知收益不显示为零', async () => {
+    const data = overview()
+    mount(data)
+    const pnl = within(await screen.findByRole('region', { name: '盈亏汇总' }))
+    expect(pnl.getByText('+$125.00')).toHaveClass('pnl-up')
+    expect(pnl.getByText('+$150.00')).toBeInTheDocument()
+    expect(pnl.getByText('-$25.00')).toHaveClass('pnl-down')
+    vi.mocked(api.getAllocation).mockResolvedValue({ ...data, summary: { ...data.summary, cryptoPnl: null, totalPnl: null } })
+    await userEvent.setup().click(screen.getByRole('button', { name: '刷新行情' }))
+    await waitFor(() => expect(pnl.getAllByText('—')).toHaveLength(2))
+    expect(pnl.getByRole('link', { name: '加密货币' })).toHaveAttribute('href', '/crypto')
+  })
   it('直接展示跨资产主题成员、总占比和类型贡献，移除重复视图', async () => {
     mount()
     const crypto = within(await screen.findByRole('region', { name: '加密生态组成' }))

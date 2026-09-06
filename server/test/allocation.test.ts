@@ -45,6 +45,9 @@ test('混合组合可核对，跨平台期权多空分别计资产与负债', ()
   assert.equal(result.summary.liabilities, 650)
   assert.equal(result.summary.netAssets, p.summary.totalAssets + c.totalAssets!)
   assert.equal(result.summary.netAssets, 1049)
+  assert.equal(result.summary.stockPnl, p.summary.totalPnl)
+  assert.equal(result.summary.cryptoPnl, -1)
+  assert.equal(result.summary.totalPnl, 149)
   assert.equal(result.assets.find((a) => a.kind === 'LONG_OPTION')?.value, 300)
   assert.equal(result.assets.find((a) => a.kind === 'SHORT_OPTION')?.value, 300)
   assert.equal(result.assets.find((a) => a.kind === 'STABLECOIN')?.value, 99)
@@ -55,6 +58,34 @@ test('混合组合可核对，跨平台期权多空分别计资产与负债', ()
   assert.equal(result.distributions.theme[0].assets, 999)
   assert.equal(result.distributions.theme[0].liabilities, 300)
   assert.ok(result.summary.largestHolding?.symbol !== 'USD')
+})
+test('盈亏合计不把缺价、缺记录或加载失败当成零，现金未知不影响持仓盈亏', () => {
+  const p = portfolio(), c = crypto()
+  for (const input of [
+    { portfolio: null, crypto: c },
+    { portfolio: p, crypto: null },
+    { portfolio: { ...p, summary: { ...p.summary, hasMissingPrice: true } }, crypto: c },
+    { portfolio: p, crypto: { ...c, complete: false } },
+    { portfolio: p, crypto: { ...c, netGain: null } },
+  ]) {
+    assert.equal(buildAllocation({ ...input, classifications: [] }).summary.totalPnl, null)
+  }
+  p.platforms.forEach((platform) => { platform.cashTracked = false })
+  const result = buildAllocation({ portfolio: p, crypto: c, classifications: [] })
+  assert.equal(result.summary.complete, false)
+  assert.equal(result.summary.totalPnl, 149)
+})
+test('合计包含已清仓股票的已实现盈亏和分红，并按金额精度舍入', () => {
+  const transactions = [
+    tx({ symbol: 'COIN', type: 'BUY', quantity: 10 }),
+    tx({ id: 2, symbol: 'COIN', type: 'DIVIDEND', quantity: 10, price: 0.5 }),
+    tx({ id: 3, symbol: 'COIN', type: 'SELL', quantity: 10, price: 12 }),
+  ]
+  const p = aggregate({ lots: buildLots(transactions), quotes: new Map(), platformNames: new Map([[1, '券商']]), instrumentNames: new Map() })
+  const c = crypto(); c.netGain = -25.1
+  const result = buildAllocation({ portfolio: p, crypto: c, classifications: [] })
+  assert.equal(result.summary.stockPnl, 25)
+  assert.equal(result.summary.totalPnl, -0.1)
 })
 test('主题可重叠，股票和同名加密资产保持独立身份', () => {
   const c = crypto()
