@@ -155,6 +155,11 @@ function upsertHistoricalPrices(prices: readonly HistoricalPrice[]): void {
   upsertDailyPrices(prices)
 }
 
+function historicalFetchErrorMessage(error: unknown): string {
+  if (!(error instanceof Error)) return String(error)
+  return error.name === 'TimeoutError' ? '请求超时' : error.message
+}
+
 async function cacheHistoricalPrices(
   spans: ReadonlyMap<string, readonly { from: string; to: string }[]>,
   classes: ReadonlyMap<string, AssetClass>,
@@ -215,6 +220,8 @@ async function cacheHistoricalPrices(
           previousState.status !== 'VERIFIED' && previousState.requestedTo > targetTo
           ? previousState.requestedTo
           : targetTo
+        const detail = historicalFetchErrorMessage(result.reason)
+        const provider = isOccSymbol(symbol) ? 'massive' : 'nasdaq'
         setMarketDataFetchState({
           kind: 'HISTORICAL_PRICE',
           symbol,
@@ -225,12 +232,12 @@ async function cacheHistoricalPrices(
             : result.reason instanceof HistoricalPriceUnavailableError
               ? 'SOURCE_UNAVAILABLE'
               : protocol ? 'PROTOCOL_ERROR' : 'PENDING_RETRY',
-          provider: isOccSymbol(symbol) ? 'massive' : 'nasdaq',
-          lastError: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          provider,
+          lastError: detail,
           retryCount: (previousState?.retryCount ?? 0) + 1,
           nextRetryAt: permanent ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
         })
-        console.warn('[snapshots] 历史行情抓取失败:', result.reason)
+        console.warn(`[snapshots] ${provider} 历史行情抓取失败: ${symbol} (${targetFrom} 至 ${targetTo})：${detail}`)
       }
     }
     upsertHistoricalPrices(fulfilledPrices)
@@ -249,7 +256,8 @@ async function cacheHistoricalPrices(
     }
     else {
       addBenchmarkRetry(symbol, from, to)
-      console.warn('[snapshots] 基准历史行情抓取失败:', result.reason)
+      const detail = historicalFetchErrorMessage(result.reason)
+      console.warn(`[snapshots] 基准历史行情抓取失败: ${symbol} (${from} 至 ${to})：${detail}`)
     }
   }
   upsertHistoricalPrices(fulfilledBenchmarkPrices)
@@ -1003,6 +1011,7 @@ function scheduleMarketDataRetry(): void {
 
 let rebuildJob: Promise<RebuildResult> | null = null
 let pendingRebuild: RebuildSnapshotsOptions | null = null
+let activeRebuild: { options: RebuildSnapshotsOptions; revision: number } | null = null
 
 function earlierDate(a: string | undefined, b: string | undefined): string | undefined {
   if (a === undefined) return b
@@ -1037,6 +1046,7 @@ function startRebuildJob(options: RebuildSnapshotsOptions): void {
     clearTimeout(marketDataRetryTimer)
     marketDataRetryTimer = null
   }
+  activeRebuild = { options, revision: snapshotRevision() }
   rebuildJob = rebuildSnapshots(options)
     .then((result) => {
       if (!result.completed) {
@@ -1062,6 +1072,7 @@ function startRebuildJob(options: RebuildSnapshotsOptions): void {
     })
     .finally(() => {
       rebuildJob = null
+      activeRebuild = null
       const next = pendingRebuild
       pendingRebuild = null
       if (next) startRebuildJob(next)
@@ -1088,6 +1099,15 @@ export function snapshotBuildStatus(): { building: boolean } {
 
 export async function drainSnapshotJobs(): Promise<void> {
   while (rebuildJob || pendingRebuild) await rebuildJob?.catch(() => {})
+}
+
+function queueAutomaticSnapshotRebuild(from: string, to: string): void {
+  // 启动和页面读取可能同时发现同一个缺口，已有任务覆盖时无需再抓一遍行情。
+  if (activeRebuild?.options.from !== undefined &&
+      activeRebuild.options.from <= from &&
+      activeRebuild.options.to === to &&
+      activeRebuild.revision === snapshotRevision()) return
+  queueSnapshotRebuild({ from, to })
 }
 
 export function queueTodaySnapshot(): void {
@@ -1117,7 +1137,7 @@ export function queueTodaySnapshot(): void {
     // 空账户没有需要估值的历史；若刚删除最后一笔事实，只运行一次空重建来
     // 清掉旧失效状态，不抓取行情或生成空快照。
     if (activeDirtyFrom !== null) {
-      queueSnapshotRebuild({ from: activeDirtyFrom, to: today })
+      queueAutomaticSnapshotRebuild(activeDirtyFrom, today)
     }
     return
   }
@@ -1157,7 +1177,7 @@ export function queueTodaySnapshot(): void {
     latest === today && activeDirtyFrom === null && !missingPrefix &&
     historicalBenchmarkRetryFrom === null && providerRetryFrom === null
   ) {
-    queueSnapshotRebuild({ from: today, to: today })
+    queueAutomaticSnapshotRebuild(today, today)
     return
   }
   // 每天回看最近七天，把前一日的盘中临时价替换成供应商返回的正式历史收盘价。
@@ -1170,7 +1190,7 @@ export function queueTodaySnapshot(): void {
     incrementalFrom,
   ].filter((date): date is string => date !== null)
     .reduce((earliest, date) => date < earliest ? date : earliest)
-  queueSnapshotRebuild({ from, to: today })
+  queueAutomaticSnapshotRebuild(from, today)
 }
 
 export type BenchmarkUnavailable = 'NO_DATA' | 'PENDING_RETRY'

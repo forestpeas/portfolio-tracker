@@ -94,15 +94,24 @@ const nasdaqSource: QuoteSource = {
   async fetch(symbols) {
     const symbol = symbols[0]
     if (!symbol) return []
-    const url = `https://api.nasdaq.com/api/quote/${encodeURIComponent(symbol)}/info?assetclass=stocks`
-    const json = (await getJson(url)) as {
+    const url = `https://api.nasdaq.com/api/quote/${encodeURIComponent(symbol)}/info`
+    type NasdaqQuoteResponse = {
       data?: {
         symbol?: string
         companyName?: string
         exchange?: string
         primaryData?: Record<string, unknown>
       }
+      status?: { bCodeMessage?: { code?: number; errorMessage?: string }[] | null }
     }
+    const stock = (await getJson(`${url}?assetclass=stocks`)) as NasdaqQuoteResponse
+    const unknownStock = stock.status?.bCodeMessage?.some(
+      (issue) => issue.code === 1001 || /symbol not exists/i.test(issue.errorMessage ?? ''),
+    )
+    // 标的表没有单独的 ETF 类型。股票端点明确不收录时再查 ETF。
+    const json = unknownStock
+      ? (await getJson(`${url}?assetclass=etf`)) as NasdaqQuoteResponse
+      : stock
     const data = json.data
     const price = parseNum(data?.primaryData?.lastSalePrice)
     if (!data || price === null) return []

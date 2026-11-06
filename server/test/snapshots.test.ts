@@ -688,11 +688,18 @@ test('历史行情临时缺失时完成快照重建，并用独立状态等待�
   insertCashFlow({ platformId, type: 'DEPOSIT', amount: 1000, date: past, note: null })
   insertTransaction({ ...txInput(past), fee: 0 })
   seedFreshQuotes(['AAPL', 'SPY', 'QQQ'])
-  setHistoricalPriceProviderForTests(async () => { throw new Error('temporary') })
+  let attempts = 0
+  setHistoricalPriceProviderForTests(async (symbol) => {
+    if (symbol === 'AAPL') attempts += 1
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+  })
   setMarketSplitProviderForTests(async (symbol, from, to) => splitHistory(symbol, from, to))
 
-  await rebuildSnapshots({ from: past, to: today })
+  queueTodaySnapshot()
+  queueTodaySnapshot()
+  await drainSnapshotJobs()
 
+  assert.equal(attempts, 1, '相同范围的自动重建不应在超时后立即再跑一遍')
   assert.equal(getDailySnapshot(yesterday)?.hasMissingPrice, true)
   assert.equal(snapshotState().dirtyFrom, null)
   const state = marketDataFetchStates('HISTORICAL_PRICE', ['AAPL']).get('AAPL')
