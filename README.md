@@ -96,6 +96,8 @@ npm run build && npm start   # http://localhost:5174
 
 券商导出的 CSV 可以直接导入，目前支持**嘉信理财（Charles Schwab）**，识别靠表头不靠文件名。
 
+嘉信的 `Sell to Open` 会转成标准 OCC 期权代码并记为卖出开仓。`Margin Interest` 扣款记为费用。
+
 ```bash
 # 先预览，不写库
 npm run import -- "E:/investments/Schwab/txns.csv" -- --platform 嘉信

@@ -6,6 +6,7 @@
 import { db } from '../../db/index.js'
 import { isOccSymbol } from '../../domain/options.js'
 import { findOversell, type LotInput } from '../../domain/positions.js'
+import { validateTransactionInput } from '../../domain/transaction-validation.js'
 import { allLotInputs, insertTransaction } from '../../repo/transactions.js'
 import { insertCashFlow } from '../../repo/cash-flows.js'
 import { roundMoney } from '../../util/num.js'
@@ -139,12 +140,24 @@ export function planImport(platformId: number, parsed: ParseResult): CommitPlan 
   const blockers: string[] = []
   for (const t of newTransactions) {
     const values = [t.quantity, t.price, t.fee]
-    if (isOccSymbol(t.symbol)) {
+    const isOption = isOccSymbol(t.symbol)
+    if (isOption && t.type !== 'SELL_TO_OPEN') {
       blockers.push(
-        `源文件第 ${t.srcLine} 行是期权合约，当前导入器没有足够信息安全识别开平仓方向，请手工录入。`,
+        `源文件第 ${t.srcLine} 行是期权合约，当前仅支持自动导入卖出开仓。`,
       )
     } else if (!values.every(Number.isFinite) || t.quantity <= 0 || t.price < 0 || t.fee < 0) {
-      blockers.push(`源文件第 ${t.srcLine} 行包含无效的股数、价格或费用。`)
+      blockers.push(`源文件第 ${t.srcLine} 行包含无效的数量、价格或费用。`)
+    } else if (t.type === 'SELL_TO_OPEN') {
+      if (!isOption || !Number.isInteger(t.quantity)) {
+        blockers.push(`源文件第 ${t.srcLine} 行的卖出开仓必须使用标准 OCC 期权代码并按整张录入。`)
+        continue
+      }
+      try {
+        validateTransactionInput({ ...t, multiplier: 100 })
+      } catch (error) {
+        if (!(error instanceof Error)) throw error
+        blockers.push(`源文件第 ${t.srcLine} 行：${error.message}。`)
+      }
     } else if (t.type === 'DIVIDEND' && t.fee > t.quantity * t.price) {
       blockers.push(
         `源文件第 ${t.srcLine} 行的预扣税 ${t.fee.toFixed(2)} 超过分红总额 ${(t.quantity * t.price).toFixed(2)}。`,
@@ -174,7 +187,12 @@ export function planImport(platformId: number, parsed: ParseResult): CommitPlan 
     })),
   ]
   const oversell = findOversell(merged)
-  if (oversell) {
+  if (oversell?.reason === 'OPEN_AGAINST_POSITION') {
+    blockers.push(`${oversell.tradeDate} ${oversell.symbol} 已有反向期权持仓，无法按该方向开仓。`)
+  } else if (oversell && isOccSymbol(oversell.symbol)) {
+    const position = oversell.reason === 'INSUFFICIENT_SHORT' ? '空头' : '多头'
+    blockers.push(`${oversell.tradeDate} ${oversell.symbol} 需要 ${oversell.requested} 张，但当时只有 ${oversell.available} 张${position}持仓。`)
+  } else if (oversell) {
     blockers.push(
       `${oversell.tradeDate} ${oversell.symbol} 卖出 ${oversell.requested} 股，但当时只有 ${oversell.available} 股。` +
         `这份导出可能缺少更早的买入记录。`,

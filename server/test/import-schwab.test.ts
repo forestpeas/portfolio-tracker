@@ -75,7 +75,18 @@ test('普通买卖动作携带 OCC 代码时明确跳过，不会误按股票乘
 
   assert.equal(r.transactions.length, 0)
   assert.equal(r.skipped.length, 1)
-  assert.match(r.skipped[0].reason, /期权成交暂不支持自动导入/)
+  assert.match(r.skipped[0].reason, /期权成交缺少明确的开平仓方向/)
+})
+
+test('卖出开仓合约格式无效或普通卖出缺少开平仓方向时跳过', () => {
+  const r = parse(csv(
+    '"11/19/2026","Sell to Open","AAPL 02/30/2027 150.00 C","AAPL CALL","1","$0.54","$0.66","$53.34"',
+    '"11/19/2026","Sell","AAPL 01/15/2027 150.00 C","AAPL CALL","1","$0.54","$0.66","$53.34"',
+  ))
+  assert.deepEqual(r.transactions, [])
+  assert.equal(r.skipped.length, 2)
+  assert.match(r.skipped[0].reason, /无法识别卖出开仓的期权合约代码/)
+  assert.match(r.skipped[1].reason, /期权成交缺少明确的开平仓方向/)
 })
 
 test('Schwab 导出是倒序的，解析后按日期升序', () => {
@@ -295,6 +306,12 @@ test('金额为负的转账记成 WITHDRAW，金额取绝对值', () => {
   const r = parse(csv('"03/25/2026","Journal","","TRANSFER OUT","","","","-$5000.00"'))
   assert.equal(r.cashFlows[0].type, 'WITHDRAW')
   assert.equal(r.cashFlows[0].amount, 5000)
+})
+
+test('融资利息退款不会被当成费用扣款', () => {
+  const r = parse(csv('"10/29/2026","Margin Interest","","MARGIN INTEREST","","","","$0.50"'))
+  assert.deepEqual(r.cashFlows, [])
+  assert.match(r.skipped[0].reason, /融资利息为正/)
 })
 
 // ---------- 未识别的行 ----------

@@ -8,15 +8,16 @@
  * Action 到本系统的映射：
  *   Buy / Reinvest Shares          → BUY
  *   Sell                           → SELL
+ *   Sell to Open                   → SELL_TO_OPEN（期权合约转成 OCC 代码）
  *   Cash Dividend / Qualified …    → DIVIDEND（配对 NRA Tax Adj 得到预扣税）
  *   NRA Tax Adj                    → 不单独成行，并进同日同标的的分红
  *   Wire Received / Journal        → DEPOSIT（金额为负则 WITHDRAW）
  *   Credit Interest                → INTEREST
- *   Service Fee / Wire Sent Fee    → FEE
+ *   Service Fee / Wire Sent Fee / Margin Interest → FEE
  *
  * 两处值得说明的地方见 buildDividends() 和 parse() 末尾的对账注释。
  */
-import { isOccSymbol } from '../../domain/options.js'
+import { buildOccSymbol, isOccSymbol } from '../../domain/options.js'
 import type { LotInput } from '../../domain/positions.js'
 import type {
   ImportAdapter,
@@ -47,6 +48,7 @@ interface Row {
 
 const BUY_ACTIONS = new Set(['buy', 'reinvest shares'])
 const SELL_ACTIONS = new Set(['sell'])
+const SELL_TO_OPEN = 'sell to open'
 const DIVIDEND_ACTIONS = new Set([
   'cash dividend',
   'qualified dividend',
@@ -57,7 +59,9 @@ const TAX_ACTIONS = new Set(['nra tax adj', 'nra withholding', 'foreign tax paid
 const DEPOSIT_ACTIONS = new Set(['wire received', 'journal', 'moneylink transfer', 'misc cash entry'])
 const WITHDRAW_ACTIONS = new Set(['wire sent'])
 const INTEREST_ACTIONS = new Set(['credit interest', 'bank interest'])
-const FEE_ACTIONS = new Set(['service fee', 'wire sent fee', 'foreign transaction fee', 'adr mgmt fee'])
+const MARGIN_INTEREST = 'margin interest'
+const FEE_ACTIONS = new Set(['service fee', 'wire sent fee', 'foreign transaction fee', 'adr mgmt fee', MARGIN_INTEREST])
+const SCHWAB_OPTION = /^([A-Z0-9]{1,6})\s+(\d{1,2}\/\d{1,2}\/20\d{2})\s+(\d+(?:\.\d+)?)\s+([CP])$/
 
 const norm = (s: string): string => s.trim().toLowerCase()
 
@@ -110,27 +114,48 @@ function chronological(rows: readonly Row[]): Row[] {
   return [...rows].sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.srcLine - b.srcLine))
 }
 
+function schwabOptionSymbol(symbol: string): string | null {
+  if (isOccSymbol(symbol)) return symbol
+  const match = SCHWAB_OPTION.exec(symbol)
+  if (!match) return null
+
+  const [, underlyingSymbol, usExpiry, strike, right] = match
+  const expiry = parseUsDate(usExpiry)
+  if (!expiry) return null
+
+  try {
+    return buildOccSymbol({ underlyingSymbol, expiry, strike: Number(strike), optionRight: right === 'C' ? 'CALL' : 'PUT' })
+  } catch (error) {
+    if (error instanceof TypeError) return null
+    throw error
+  }
+}
+
 function buildTrades(rows: readonly Row[], skipped: SkippedRow[]): ParsedTx[] {
   const out: ParsedTx[] = []
   for (const r of rows) {
     const a = norm(r.action)
     const isBuy = BUY_ACTIONS.has(a)
-    if (!isBuy && !SELL_ACTIONS.has(a)) continue
+    const isSellToOpen = a === SELL_TO_OPEN
+    if (!isBuy && !SELL_ACTIONS.has(a) && !isSellToOpen) continue
 
-    if (!r.symbol) {
-      skipped.push({ srcLine: r.srcLine, raw: r.raw, reason: '买卖记录缺少股票代码' })
+    const symbol = isSellToOpen ? schwabOptionSymbol(r.symbol) : r.symbol
+    if (!symbol) {
+      const reason = isSellToOpen ? '无法识别卖出开仓的期权合约代码' : '买卖记录缺少股票代码'
+      skipped.push({ srcLine: r.srcLine, raw: r.raw, reason })
       continue
     }
-    if (isOccSymbol(r.symbol)) {
+    if (!isSellToOpen && (isOccSymbol(symbol) || SCHWAB_OPTION.test(symbol))) {
       skipped.push({
         srcLine: r.srcLine,
         raw: r.raw,
-        reason: '期权成交暂不支持自动导入，请通过期权交易接口手工录入',
+        reason: '期权成交缺少明确的开平仓方向，请手工录入',
       })
       continue
     }
     if (r.quantity === null || r.quantity <= 0) {
-      skipped.push({ srcLine: r.srcLine, raw: r.raw, reason: '股数为空或非正数' })
+      const reason = isSellToOpen ? '期权张数为空或非正数' : '股数为空或非正数'
+      skipped.push({ srcLine: r.srcLine, raw: r.raw, reason })
       continue
     }
     if (r.price === null || r.price < 0) {
@@ -139,8 +164,8 @@ function buildTrades(rows: readonly Row[], skipped: SkippedRow[]): ParsedTx[] {
     }
 
     out.push({
-      symbol: r.symbol,
-      type: isBuy ? 'BUY' : 'SELL',
+      symbol,
+      type: isSellToOpen ? 'SELL_TO_OPEN' : isBuy ? 'BUY' : 'SELL',
       tradeDate: r.date,
       quantity: r.quantity,
       price: r.price,
@@ -335,6 +360,10 @@ function buildCashFlows(rows: readonly Row[], skipped: SkippedRow[]): ParsedCash
       skipped.push({ srcLine: r.srcLine, raw: r.raw, reason: '资金记录金额为空或为 0' })
       continue
     }
+    if (a === MARGIN_INTEREST && amount > 0) {
+      skipped.push({ srcLine: r.srcLine, raw: r.raw, reason: '融资利息为正，无法按费用扣款导入' })
+      continue
+    }
 
     // 本系统的 amount 恒为正，方向由 type 表达。所以负号在这里就要消化掉：
     // Journal 这类动作既可能是转入也可能是转出，只能看金额正负判断方向。
@@ -371,7 +400,7 @@ function parse(content: string, opts: ParseOptions = {}): ParseResult {
 
   // 剩下的都是此适配器尚未映射的动作（拆股、期权、转仓……），原样列出来让用户过目
   const handled = new Set([
-    ...BUY_ACTIONS, ...SELL_ACTIONS, ...DIVIDEND_ACTIONS, ...TAX_ACTIONS,
+    ...BUY_ACTIONS, ...SELL_ACTIONS, SELL_TO_OPEN, ...DIVIDEND_ACTIONS, ...TAX_ACTIONS,
     ...DEPOSIT_ACTIONS, ...WITHDRAW_ACTIONS, ...INTEREST_ACTIONS, ...FEE_ACTIONS,
   ])
   const reported = new Set(skipped.map((s) => s.srcLine))

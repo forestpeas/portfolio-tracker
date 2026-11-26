@@ -96,6 +96,8 @@ Code and tests define current behavior and calculations; explain important desig
 
 Broker CSV exports can be imported directly. **Charles Schwab** is supported today; detection is based on the file header rather than the filename.
 
+Schwab `Sell to Open` rows use standard OCC option symbols and are recorded as short openings. `Margin Interest` debits are recorded as fees.
+
 ```bash
 # Preview first; nothing is written
 npm run import -- "E:/investments/Schwab/txns.csv" -- --platform Schwab

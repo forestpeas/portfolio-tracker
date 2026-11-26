@@ -119,6 +119,8 @@ async function main(): Promise<void> {
   console.log(`将写入 ${plan.newTransactions.length} 笔交易、${plan.newCashFlows.length} 笔资金记录`)
   if (plan.newTransactions.length > 0) {
     console.log(`  买入 ${byType('BUY')}   卖出 ${byType('SELL')}   分红 ${byType('DIVIDEND')}`)
+    const optionOpenCount = byType('SELL_TO_OPEN')
+    if (optionOpenCount > 0) console.log(`  期权卖出开仓 ${optionOpenCount}`)
   }
   if (plan.duplicates.length > 0) {
     console.log()
