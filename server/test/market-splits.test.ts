@@ -16,6 +16,7 @@ const {
 const {
   cacheMarketSplitHistory,
   fetchMarketSplitHistory,
+  fetchMarketSplitHistoryWithFallback,
   MarketSplitHistoryUnavailableError,
   MarketSplitProtocolError,
   parseCompanySearchResult,
@@ -146,6 +147,38 @@ test('非数组搜索响应是可重试的协议错误', async (t) => {
     () => fetchMarketSplitHistory('AAPL', '2020-01-01', '2026-01-01'),
     MarketSplitProtocolError,
   )
+})
+
+test('公司已收录但拆股页返回 404 时由备用源验证覆盖', async (t) => {
+  const previousKey = process.env.MASSIVE_API_KEY
+  process.env.MASSIVE_API_KEY = 'test-key'
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.MASSIVE_API_KEY
+    else process.env.MASSIVE_API_KEY = previousKey
+  })
+
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const url = new URL(String(input))
+    switch (url.pathname) {
+      case '/search.do':
+        return Response.json([{ identifier: 'SOFI', type: 'stock', url: 'sofi' }])
+      case '/sofi/stock-splits/':
+        return new Response(null, { status: 404 })
+      case '/v3/reference/tickers/SOFI':
+        return Response.json({ status: 'OK', results: { ticker: 'SOFI', market: 'stocks' } })
+      case '/v3/reference/splits':
+        return Response.json({ status: 'OK', results: [] })
+      default:
+        throw new Error(`Unexpected path: ${url.pathname}`)
+    }
+  })
+  assert.deepEqual(await fetchMarketSplitHistoryWithFallback('SOFI', '2026-03-27', '2026-12-09'), {
+    symbol: 'SOFI',
+    splits: [],
+    coveredFrom: '2026-03-27',
+    coveredTo: '2026-12-09',
+    source: 'massive',
+  })
 })
 
 test('已有覆盖满足窄请求时复用缓存，不调用供应商也不丢旧事件', async () => {

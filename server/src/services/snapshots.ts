@@ -48,7 +48,7 @@ import { allCashFlowInputs } from '../repo/cash-flows.js'
 import { listInstruments, nameMap } from '../repo/instruments.js'
 import { listPlatforms } from '../repo/platforms.js'
 import { allLotInputs } from '../repo/transactions.js'
-import { todayLocal } from '../util/date.js'
+import { todayLocal, usMarketDate } from '../util/date.js'
 import { QTY_EPSILON, roundQty } from '../util/num.js'
 import {
   fetchHistoricalPrices,
@@ -823,7 +823,9 @@ export async function rebuildSnapshots(
 
   const historyTo = to < today ? to : previousDate(today)
   if (from <= historyTo) {
-    await cacheMarketSplits(spans, classes, transactions, today)
+    const marketDate = usMarketDate()
+    const splitsThrough = marketDate > today ? marketDate : today
+    await cacheMarketSplits(spans, classes, transactions, splitsThrough)
     await cacheHistoricalPrices(spans, classes, from, historyTo)
   }
 

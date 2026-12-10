@@ -207,6 +207,9 @@ export async function fetchMarketSplitHistory(
     headers: { 'User-Agent': UA, Accept: 'text/html' },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   })
+  if (page.status === 404) {
+    throw new MarketSplitNotFoundError(`拆股数据源没有 ${symbol} 的拆股历史页面`)
+  }
   if (!page.ok) throw new Error(`拆股历史 HTTP ${page.status}`)
   return parseMarketSplitPage(symbol, await page.text(), from, to)
 }

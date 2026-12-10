@@ -133,6 +133,19 @@ test('超长目标范围不会拆出纯旧窗口，早于十年窗口时保留�
   assert.equal(requests[0].searchParams.get('todate'), TODAY_UTC)
 })
 
+test('美东尚未跨天时，Nasdaq 日线的复权截止日仍是美东当天', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-10T03:00:00Z') })
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    assert.equal(new URL(String(input)).searchParams.get('todate'), '2026-12-10')
+    return Response.json({
+      data: { totalRecords: 1, tradesTable: { rows: [{ date: '12/08/2026', close: '100' }] } },
+      status: { rCode: 200 },
+    })
+  })
+  const prices = await fetchHistoricalPrices('AAPL', 'STOCK', '2026-12-08', '2026-12-08')
+  assert.equal(prices[0].adjustedThrough, '2026-12-09')
+})
+
 test('当前锚点请求仍返回 rows=null 时视为协议失败，交给上层重试', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({
     data: { totalRecords: 0, tradesTable: { rows: null } },

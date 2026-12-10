@@ -1,5 +1,6 @@
 import { parseOccSymbol } from '../domain/options.js'
 import type { AssetClass } from '../domain/types.js'
+import { usMarketDate } from '../util/date.js'
 import { MassiveRateLimitError, massiveFetch } from './massive-client.js'
 
 const UA =
@@ -70,7 +71,7 @@ function parseNasdaqDate(value: unknown): string | null {
 export function parseNasdaqHistoricalRows(
   symbol: string,
   rows: readonly NasdaqHistoricalRow[],
-  adjustedThrough = new Date().toISOString().slice(0, 10),
+  adjustedThrough = usMarketDate(),
 ): HistoricalPrice[] {
   const byDate = new Map<string, HistoricalPrice>()
   for (const row of rows) {
@@ -101,10 +102,6 @@ function yearsBefore(date: string, years: number): string {
   // 2 月 29 日减到非闰年会滚到 3 月；回到目标月最后一天才是完整年窗口。
   if (value.getUTCMonth() !== month) value.setUTCDate(0)
   return value.toISOString().slice(0, 10)
-}
-
-function currentDateUtc(): string {
-  return new Date().toISOString().slice(0, 10)
 }
 
 export function massiveOptionTicker(symbol: string): string {
@@ -235,7 +232,8 @@ async function requestNasdaqHistorical(
   from: string,
   to: string,
 ): Promise<HistoricalPrice[]> {
-  const queryTo = currentDateUtc()
+  const now = new Date()
+  const queryTo = now.toISOString().slice(0, 10)
   // Nasdaq 对截止日也在过去的窗口会返回 rows=null，即使区间内实际有交易。
   // 始终锚到当前日，并至少请求供应商可用的完整历史窗口，再裁剪调用方范围。
   const availableFrom = yearsBefore(queryTo, NASDAQ_HISTORY_YEARS)
@@ -253,7 +251,8 @@ async function requestNasdaqHistorical(
   const prices = parseNasdaqHistoricalRows(
     symbol,
     rows,
-    queryTo,
+    // 请求锚点用 UTC，美股拆股的复权截止日用纽约日历日。
+    usMarketDate(now),
   )
   if (rows.length > 0 && prices.length === 0) {
     throw new Error('Nasdaq 历史行情记录无法解析')

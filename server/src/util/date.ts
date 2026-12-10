@@ -4,6 +4,13 @@ export function todayLocal(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+const usMarketDateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' })
+
+/** 美股行情和公司行动使用纽约的日历日。 */
+export function usMarketDate(date = new Date()): string {
+  return usMarketDateFormat.format(date)
+}
+
 /**
  * 两个 YYYY-MM-DD 相差多少天（b − a，可为负）。
  *
