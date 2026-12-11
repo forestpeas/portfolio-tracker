@@ -7,6 +7,8 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36'
 const TIMEOUT_MS = 12_000
 const NASDAQ_HISTORY_YEARS = 10
+const NASDAQ_RETRY_DELAY_MS = 500
+const NASDAQ_RETRYABLE_STATUSES = new Set([500, 502, 503, 504])
 
 export interface HistoricalPrice {
   symbol: string
@@ -273,12 +275,27 @@ async function requestNasdaqHistoricalJson(
     limit: '5000',
   })
   const url = `https://api.nasdaq.com/api/quote/${encodeURIComponent(symbol)}/historical?${params}`
-  const response = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: 'application/json' },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  })
-  if (!response.ok) throw new Error(`Nasdaq 历史行情 HTTP ${response.status}`)
-  return response.json() as Promise<NasdaqHistoricalResponse>
+  for (let attempt = 0; ; attempt += 1) {
+    const signal = AbortSignal.timeout(TIMEOUT_MS)
+    try {
+      const response = await fetch(url, {
+        headers: { 'User-Agent': UA, Accept: 'application/json' },
+        signal,
+      })
+      if (response.ok) return await response.json() as NasdaqHistoricalResponse
+      await response.body?.cancel().catch(() => {})
+      if (attempt > 0 || !NASDAQ_RETRYABLE_STATUSES.has(response.status)) {
+        throw new Error(`Nasdaq 历史行情 HTTP ${response.status}`)
+      }
+    } catch (error) {
+      const failure = signal.aborted ? signal.reason : error
+      const timedOut = failure instanceof Error && failure.name === 'TimeoutError'
+      if (attempt > 0 || (!timedOut && !(failure instanceof TypeError))) {
+        throw failure
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, NASDAQ_RETRY_DELAY_MS))
+  }
 }
 
 /** 解析供应商日线协议；缺失 rows 与明确空数组必须区别处理。 */

@@ -86,7 +86,48 @@ test('股票端点明确不收录时才回退 ETF，临时故障不会被空结�
     () => fetchHistoricalPrices('AAPL', 'STOCK', '2026-07-28', '2026-07-28'),
     /HTTP 503/,
   )
-  assert.deepEqual(calls, ['stocks'])
+  assert.deepEqual(calls, ['stocks', 'stocks'])
+})
+
+test('Nasdaq 首次请求超时或连接中断时，重试同一请求并返回日线', async (t) => {
+  const errors = [
+    new DOMException('The operation timed out', 'TimeoutError'),
+    new TypeError('fetch failed', { cause: Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }) }),
+  ]
+  for (const error of errors) {
+    const requests: string[] = []
+    const signals: (AbortSignal | null | undefined)[] = []
+    t.mock.method(globalThis, 'fetch', async (input, init) => {
+      requests.push(String(input))
+      signals.push(init?.signal)
+      if (requests.length === 1) throw error
+      return Response.json({
+        data: { tradesTable: { rows: [{ date: '12/09/2026', close: '$100' }] } },
+        status: { rCode: 200 },
+      })
+    })
+
+    const prices = await fetchHistoricalPrices('DUOL', 'STOCK', '2026-08-31', '2026-12-09')
+    assert.deepEqual(prices.map(({ date, close }) => ({ date, close })), [
+      { date: '2026-12-09', close: 100 },
+    ])
+    assert.equal(requests.length, 2)
+    assert.equal(requests[0], requests[1])
+    assert.ok(signals[0] && signals[1])
+    assert.notEqual(signals[0], signals[1])
+    t.mock.restoreAll()
+  }
+})
+
+test('Nasdaq 限流时直接交给快照任务的重试机制', async (t) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () =>
+    new Response(null, { status: 429 }),
+  )
+  await assert.rejects(
+    () => fetchHistoricalPrices('SPY', 'ETF', '2026-12-09', '2026-12-09'),
+    /HTTP 429/,
+  )
+  assert.equal(fetchMock.mock.callCount(), 1)
 })
 
 test('旧窄窗口只发一个以当前日期为截止日的请求，并裁剪范围外日线', async (t) => {
