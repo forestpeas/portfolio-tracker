@@ -234,6 +234,9 @@ export function Dashboard() {
   // 融资账户的负现金属于可信的一档，所以这一档必须照样显示，否则欠券商的钱会被藏掉。
   const cashPartial = summary?.cashPartial ?? false
   const showsAssets = cashTracked || cashPartial
+  const cashWeight = summary && summary.totalAssets > 0
+    ? summary.cashBalance / summary.totalAssets
+    : null
 
   const closedCount = data?.closedHoldings.length ?? 0
   const closedToggle =
@@ -324,6 +327,9 @@ export function Dashboard() {
               </span>
               <span>
                 现金 <strong className="tnum">{formatMoney(summary?.cashBalance)}</strong>
+                {cashWeight !== null && (
+                  <span className="tnum" title="现金占总资产比例">（{formatPct(cashWeight)}）</span>
+                )}
               </span>
             </div>
           )}
@@ -455,7 +461,7 @@ export function Dashboard() {
                         <th>浮动盈亏</th>
                         <th>累计分红</th>
                         <th>今日</th>
-                        <th>占比</th>
+                        <th>{showsAssets ? '占总资产' : '占总市值'}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -557,7 +563,7 @@ export function Dashboard() {
                         <th>市值 / 回补负债</th>
                         <th>浮动盈亏</th>
                         <th>到期</th>
-                        <th>占比</th>
+                        <th title="空头按回补负债的绝对值计算">{showsAssets ? '占总资产' : '占总市值'}</th>
                       </tr>
                     </thead>
                     <tbody>

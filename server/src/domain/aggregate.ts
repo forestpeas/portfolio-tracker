@@ -274,7 +274,7 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
       // 缺行情时浮动盈亏未知，总回报也只能是 null，不能拿分红假装完整
       totalReturn:
         unrealizedPnl === null ? null : roundMoney(unrealizedPnl + realizedPnl + dividendIncome),
-      weight: null, // 需要总市值，下面统一回填
+      weight: null, // 汇总总资产后统一回填
       isManualPrice: quote?.isManual ?? false,
       manualSetAt: quote?.manualSetAt ?? null,
       quoteStale: quote?.stale ?? false,
@@ -314,9 +314,12 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
   }
 
   const totalMarketValue = roundMoney(open.reduce((s, h) => s + (h.marketValue ?? 0), 0))
-  const totalMarketExposure = roundMoney(open.reduce((s, h) => s + Math.abs(h.marketValue ?? 0), 0))
+  const cashBalance = cash?.balance ?? 0
+  const totalAssets = roundMoney(totalMarketValue + cashBalance)
   for (const h of open) {
-    h.weight = h.marketValue === null ? null : safeDiv(Math.abs(h.marketValue), totalMarketExposure)
+    h.weight = h.marketValue === null || totalAssets <= 0
+      ? null
+      : safeDiv(Math.abs(h.marketValue), totalAssets)
   }
   open.sort((a, b) => (b.marketValue ?? 0) - (a.marketValue ?? 0))
   // 清仓标的按「这只票总共赚了多少」排，分红也是收益的一部分
@@ -342,7 +345,6 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     [...open, ...closed].reduce((s, h) => s + h.dividendIncome, 0),
   )
   const prevMarketValue = roundMoney(totalMarketValue - totalDayChange)
-  const cashBalance = cash?.balance ?? 0
 
   const summary: PortfolioSummary = {
     marketValue: totalMarketValue,
@@ -355,7 +357,7 @@ export function aggregate(input: AggregateInput): PortfolioResponse {
     dividendIncome: totalDividend,
     totalPnl: roundMoney(totalUnrealized + totalRealized + totalDividend),
     cashBalance,
-    totalAssets: roundMoney(totalMarketValue + cashBalance),
+    totalAssets,
     cashTracked: input.cash?.tracked ?? false,
     // 有平台可信、但不是全部：总资产含着这些平台的现金，缺的是其余平台还没录的部分
     cashPartial: (input.cash?.tracked ?? false) === false && cash !== undefined,

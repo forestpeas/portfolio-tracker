@@ -25,6 +25,7 @@ function mount(
   holdings: Holding[],
   closedHoldings: Holding[] = [],
   enrichment: Promise<HoldingSecurityTypes> = Promise.resolve({}),
+  summaryPatch: Partial<PortfolioResponse['summary']> = {},
 ) {
   const portfolio: PortfolioResponse = {
     holdings, closedHoldings,
@@ -36,6 +37,7 @@ function mount(
       dayChange: 0, dayChangePct: 0, realizedPnl: 0, dividendIncome: 0, totalPnl: 0,
       cashBalance: 0, totalAssets: 100, cashTracked: false, cashPartial: false,
       holdingCount: holdings.length, hasMissingPrice: false,
+      ...summaryPatch,
     },
   }
   vi.spyOn(api, 'getPortfolio').mockResolvedValue(portfolio)
@@ -46,6 +48,23 @@ function mount(
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+it.each([
+  { cashBalance: 300, totalAssets: 400, label: '（75.00%）' },
+  { cashBalance: -50, totalAssets: 50, label: '（-100.00%）' },
+  { cashBalance: -100, totalAssets: 0, label: null },
+])('总览现金占比使用同一笔总资产金额（$totalAssets）', async ({ cashBalance, totalAssets, label }) => {
+  mount([holding('AAPL')], [], undefined, { cashBalance, totalAssets, cashPartial: true })
+
+  const overview = screen.getByRole('region', { name: '资产总览' })
+  await within(overview).findByText('部分现金未录')
+  const weight = within(overview).queryByTitle('现金占总资产比例')
+  if (label === null) {
+    expect(weight).not.toBeInTheDocument()
+  } else {
+    expect(weight).toHaveTextContent(label)
+  }
+})
 
 it('个股、ETF、待确认标的和期权分别展示，已清仓 ETF 回到其类别', async () => {
   mount([

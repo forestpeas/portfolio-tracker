@@ -8,6 +8,7 @@ import {
   type LotInput,
 } from '../src/domain/positions.ts'
 import { aggregate } from '../src/domain/aggregate.ts'
+import { computeCashLedger } from '../src/domain/returns.ts'
 import type { Quote } from '../src/domain/types.ts'
 
 let nextId = 1
@@ -519,6 +520,27 @@ test('聚合层跨平台加权合并均价并算出市值盈亏', () => {
   const futu = result.platforms.find((p) => p.platformName === '富途')!
   close(futu.marketValue, 3000)
   close(futu.costBasis, 2001)
+})
+
+test('持仓占比以含已确认现金的总资产为分母', () => {
+  const transactions = [
+    tx({ symbol: 'NVDA', type: 'BUY', quantity: 40, price: 175, platformId: 1 }),
+    tx({ symbol: 'AAPL', type: 'BUY', quantity: 10, price: 250, platformId: 2 }),
+  ]
+  const result = aggregate({
+    lots: buildLots(transactions),
+    quotes: new Map([['NVDA', quote('NVDA', 187.5, 185)], ['AAPL', quote('AAPL', 250, 250)]]),
+    platformNames: new Map([[1, '富途'], [2, '老虎']]),
+    instrumentNames: new Map(),
+    cash: computeCashLedger(transactions, [
+      { platformId: 1, type: 'DEPOSIT', amount: 27000, date: '2025-12-31' },
+    ]),
+  })
+
+  assert.equal(result.summary.cashPartial, true)
+  assert.equal(result.summary.cashBalance, 20000)
+  assert.equal(result.summary.totalAssets, 30000)
+  assert.equal(result.holdings.find((h) => h.symbol === 'NVDA')?.weight, 0.25)
 })
 
 test('股票与期权混合组合的市值、浮盈、今日涨跌和平台分布都使用各自乘数', () => {

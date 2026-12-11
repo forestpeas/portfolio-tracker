@@ -159,7 +159,7 @@ export interface Holding extends OptionFields {
   dividendIncome: number
   dividendYield: number | null
   totalReturn: number | null
-  /** 按市值绝对值算的敞口占比，0~1；空头不会因为市值为负而得到负占比 */
+  /** 市值绝对值 / 总资产。总资产含已确认现金，非正时占比为空。 */
   weight: number | null
   isManualPrice: boolean
   /** 手动价的设置时间；用于区分用户估值与自动行情。 */

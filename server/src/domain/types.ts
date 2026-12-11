@@ -210,7 +210,7 @@ export interface Holding {
   dividendYield: number | null
   /** 浮动 + 已实现 + 分红 */
   totalReturn: number | null
-  /** 市值占总市值比例，0~1 */
+  /** 市值绝对值 / 总资产。总资产含已确认现金，非正时占比为空。 */
   weight: number | null
   isManualPrice: boolean
   manualSetAt: string | null
