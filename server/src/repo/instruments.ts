@@ -1,6 +1,6 @@
 import { db, nowIso } from '../db/index.js'
 import { buildOccSymbol, parseOccSymbol } from '../domain/options.js'
-import type { AssetClass, Instrument, OptionRight } from '../domain/types.js'
+import type { AssetClass, Instrument, OptionRight, SecurityType } from '../domain/types.js'
 
 interface InstrumentRow {
   symbol: string
@@ -8,6 +8,7 @@ interface InstrumentRow {
   exchange: string | null
   currency: string
   asset_class: AssetClass
+  security_type: SecurityType | null
   multiplier: number
   underlying_symbol: string | null
   expiry: string | null
@@ -22,6 +23,7 @@ const toInstrument = (r: InstrumentRow): Instrument => ({
   exchange: r.exchange,
   currency: r.currency,
   assetClass: r.asset_class,
+  securityType: r.security_type,
   multiplier: r.multiplier,
   underlyingSymbol: r.underlying_symbol,
   expiry: r.expiry,
@@ -52,6 +54,7 @@ export interface InstrumentInput {
   exchange?: string | null
   currency?: string | null
   assetClass?: AssetClass
+  securityType?: SecurityType | null
   multiplier?: number
   underlyingSymbol?: string | null
   expiry?: string | null
@@ -65,10 +68,10 @@ export function upsertInstrument(input: InstrumentInput): void {
   if (!existing) {
     db.prepare(
       `INSERT INTO instruments (
-         symbol, name, exchange, currency, asset_class, multiplier,
+         symbol, name, exchange, currency, asset_class, security_type, multiplier,
          underlying_symbol, expiry, strike, option_right, updated_at
        ) VALUES (
-         @symbol, @name, @exchange, @currency, @assetClass, @multiplier,
+         @symbol, @name, @exchange, @currency, @assetClass, @securityType, @multiplier,
          @underlyingSymbol, @expiry, @strike, @optionRight, @updatedAt
        )`,
     ).run({
@@ -77,6 +80,7 @@ export function upsertInstrument(input: InstrumentInput): void {
       exchange: input.exchange ?? null,
       currency: input.currency ?? 'USD',
       assetClass: input.assetClass ?? 'STOCK',
+      securityType: input.securityType ?? null,
       multiplier: input.multiplier ?? 1,
       underlyingSymbol: input.underlyingSymbol ?? null,
       expiry: input.expiry ?? null,
@@ -92,6 +96,7 @@ export function upsertInstrument(input: InstrumentInput): void {
        exchange = @exchange,
        currency = @currency,
        asset_class = @assetClass,
+       security_type = @securityType,
        multiplier = @multiplier,
        underlying_symbol = @underlyingSymbol,
        expiry = @expiry,
@@ -105,6 +110,7 @@ export function upsertInstrument(input: InstrumentInput): void {
     exchange: input.exchange ?? existing.exchange,
     currency: input.currency ?? existing.currency,
     assetClass: input.assetClass ?? existing.assetClass,
+    securityType: input.securityType ?? existing.securityType,
     multiplier: input.multiplier ?? existing.multiplier,
     underlyingSymbol: input.underlyingSymbol ?? existing.underlyingSymbol,
     expiry: input.expiry ?? existing.expiry,

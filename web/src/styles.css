@@ -2135,8 +2135,19 @@ tbody td:first-child .tx-cell {
   align-items: start;
 }
 
-/* 股票和期权两块表纵向堆叠，共用左栏。间距比 --s-6 大一档：
- * 它们是两类资产而不是同一张表的两段，需要一眼看出断点。 */
+.dashboard-positions {
+  min-width: 0;
+}
+
+.dashboard-positions > .section-head {
+  flex-wrap: wrap;
+}
+
+.dashboard-positions__group + .dashboard-positions__group {
+  margin-top: var(--s-9);
+}
+
+/* 各类持仓表纵向堆叠，使用区块间距区分相邻类别。 */
 .dashboard-holdings {
   display: flex;
   flex-direction: column;

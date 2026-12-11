@@ -311,12 +311,15 @@ export interface FundsOverview {
   }[]
 }
 
+export type HoldingSecurityTypes = Record<string, 'STOCK' | 'ETF' | undefined>
+
 export interface PortfolioResponse {
   summary: PortfolioSummary
   holdings: Holding[]
   closedHoldings: Holding[]
   platforms: PlatformBreakdown[]
   quotesUpdatedAt: string | null
+  securityTypes?: HoldingSecurityTypes
 }
 
 export interface SymbolSearchResult {

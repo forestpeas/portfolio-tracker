@@ -815,3 +815,40 @@ test('静默期不影响有价代码的强制刷新', async () => {
     },
   )
 })
+
+test('总览先返回，已清仓标的分类由单独的请求补录', async (t) => {
+  upsertInstrument({ symbol: 'IEF' })
+  assert.equal((await createTransaction({ symbol: 'IEF', type: 'BUY' })).status, 201)
+  assert.equal((await createTransaction({ symbol: 'IEF', type: 'SELL', tradeDate: '2026-01-03' })).status, 201)
+
+  const realFetch = globalThis.fetch
+  let lookups = 0
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(String(input))
+    if (url.origin === baseUrl) return realFetch(input, init)
+    if (url.searchParams.get('symbols')?.split('|').includes('IEF')) {
+      lookups += 1
+      return Response.json({ FormattedQuoteResult: { FormattedQuote: [
+        { symbol: 'IEF', code: 0, type: 'ETF' },
+      ] } })
+    }
+    return Response.json({})
+  })
+
+  const portfolio = await json('/api/portfolio?securityTypes=1')
+  assert.equal(portfolio.status, 200)
+  assert.ok(portfolio.body.closedHoldings.some((holding: { symbol: string }) => holding.symbol === 'IEF'))
+  assert.equal(lookups, 0)
+  assert.equal(portfolio.body.securityTypes.IEF, undefined)
+
+  assert.equal((await json('/api/portfolio/security-types')).status, 200)
+  assert.equal(lookups, 0)
+  const enriched = await json('/api/portfolio/security-types?includeClosed=1')
+  assert.equal(enriched.status, 200)
+  assert.equal(enriched.body.IEF, 'ETF')
+  assert.equal(lookups, 1)
+
+  const reloaded = await json('/api/portfolio?securityTypes=1')
+  assert.equal(reloaded.body.securityTypes.IEF, 'ETF')
+  assert.equal(lookups, 1)
+})

@@ -1,13 +1,14 @@
 import { aggregate } from '../domain/aggregate.js'
 import { buildLots, symbolsNeedingQuote } from '../domain/positions.js'
 import { computeCashLedger, computeReturns, type ReturnsResult } from '../domain/returns.js'
-import type { Lot, PortfolioResponse, Transaction } from '../domain/types.js'
-import { nameMap } from '../repo/instruments.js'
+import type { Holding, Lot, PortfolioResponse, SecurityType, Transaction } from '../domain/types.js'
+import { getInstrument, nameMap, upsertInstrument } from '../repo/instruments.js'
 import { allCashFlowInputs } from '../repo/cash-flows.js'
 import { listPlatforms } from '../repo/platforms.js'
 import { allLotInputs, listTransactions } from '../repo/transactions.js'
 import { todayLocal } from '../util/date.js'
 import { getCachedQuotes, getQuotes } from './quotes.js'
+import { lookupSecurityTypes } from './quote-sources.js'
 import { currentTwr, queueTodaySnapshot } from './snapshots.js'
 import { invalidateDailySnapshotsFrom } from '../repo/daily-snapshots.js'
 
@@ -54,6 +55,65 @@ export async function getPortfolio(opts: { refresh?: boolean; cachedOnly?: boole
     queueTodaySnapshot()
   }
   return portfolio
+}
+
+const securityTypeAttempts = new Map<string, number>()
+const pendingSecurityTypes = new Map<string, Promise<Map<string, SecurityType>>>()
+const SECURITY_TYPE_RETRY_MS = 15 * 60 * 1000
+
+export function getStoredHoldingSecurityTypes(holdings: readonly Holding[]): Map<string, SecurityType> {
+  const types = new Map<string, SecurityType>()
+  for (const { symbol, assetClass } of holdings) {
+    if (assetClass !== 'STOCK') continue
+    const securityType = getInstrument(symbol)?.securityType
+    if (securityType) types.set(symbol, securityType)
+  }
+  return types
+}
+
+export async function getHoldingSecurityTypes(
+  holdings: readonly Holding[],
+): Promise<Record<string, SecurityType>> {
+  const symbols = new Set(holdings.filter((h) => h.assetClass === 'STOCK').map((h) => h.symbol))
+  const types = getStoredHoldingSecurityTypes(holdings)
+  const pending = new Set<Promise<Map<string, SecurityType>>>()
+  const missing: string[] = []
+  const now = Date.now()
+  for (const symbol of symbols) {
+    if (types.has(symbol)) {
+      securityTypeAttempts.delete(symbol)
+      continue
+    }
+    const lookup = pendingSecurityTypes.get(symbol)
+    if (lookup) {
+      pending.add(lookup)
+    } else if (now - (securityTypeAttempts.get(symbol) ?? 0) >= SECURITY_TYPE_RETRY_MS) {
+      // 老数据、手动价和已清仓标的可能没有分类，只补元数据，不刷新现价。
+      securityTypeAttempts.set(symbol, now)
+      missing.push(symbol)
+    }
+  }
+  if (missing.length > 0) {
+    const lookup = lookupSecurityTypes(missing).then((found) => {
+      for (const [symbol, securityType] of found) {
+        const stored = getInstrument(symbol)?.securityType
+        if (stored) found.set(symbol, stored)
+        else upsertInstrument({ symbol, securityType })
+        securityTypeAttempts.delete(symbol)
+      }
+      return found
+    }).finally(() => {
+      for (const symbol of missing) pendingSecurityTypes.delete(symbol)
+    })
+    for (const symbol of missing) pendingSecurityTypes.set(symbol, lookup)
+    pending.add(lookup)
+  }
+  for (const result of await Promise.all(pending)) {
+    for (const [symbol, securityType] of result) {
+      if (symbols.has(symbol)) types.set(symbol, securityType)
+    }
+  }
+  return Object.fromEntries(types)
 }
 
 /**

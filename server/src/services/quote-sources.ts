@@ -8,6 +8,8 @@
  * 每个源都实现同一个 QuoteSource 接口，将来换源或加源只需在 SOURCES 里增删。
  */
 
+import type { SecurityType } from '../domain/types.js'
+
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36'
 const TIMEOUT_MS = 12_000
@@ -21,6 +23,7 @@ export interface FetchedQuote {
   exchange: string | null
   currency: string | null
   source: string
+  securityType?: SecurityType | null
 }
 
 export interface QuoteSource {
@@ -48,27 +51,43 @@ export async function getJson(url: string): Promise<unknown> {
   return res.json()
 }
 
+const CNBC_BATCH_SIZE = 40
+
+async function fetchCnbcRows(symbols: readonly string[]): Promise<Record<string, unknown>[]> {
+  const url =
+    'https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol' +
+    `?symbols=${symbols.map(encodeURIComponent).join('|')}` +
+    '&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1'
+  const json = (await getJson(url)) as {
+    FormattedQuoteResult?: { FormattedQuote?: Record<string, unknown>[] }
+  }
+  const rows = json?.FormattedQuoteResult?.FormattedQuote
+  return Array.isArray(rows) ? rows.filter((row) => row && typeof row === 'object') : []
+}
+
+function cnbcSecurityType(row: Record<string, unknown>): SecurityType | null {
+  const subtype = typeof row.subType === 'string' ? row.subType.trim() : ''
+  if (row.type === 'ETF' || /^(ETF|Exchange Traded Fund)$/i.test(subtype)) return 'ETF'
+  if (row.type === 'STOCK' && /stock|depositary|deposit receipt|\bADR\b/i.test(subtype)) return 'STOCK'
+  return null
+}
+
+function cnbcSymbol(row: Record<string, unknown>): string | null {
+  if (row.code !== 0 && row.code !== '0') return null
+  return typeof row.symbol === 'string' ? row.symbol.toUpperCase() : null
+}
+
 /** CNBC：主源。一次请求批量返回，字段最全。 */
 const cnbcSource: QuoteSource = {
   name: 'cnbc',
-  batchSize: 40,
+  batchSize: CNBC_BATCH_SIZE,
   async fetch(symbols) {
     if (symbols.length === 0) return []
-    const url =
-      'https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol' +
-      `?symbols=${symbols.map(encodeURIComponent).join('|')}` +
-      '&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1'
-
-    const json = (await getJson(url)) as {
-      FormattedQuoteResult?: { FormattedQuote?: Record<string, unknown>[] }
-    }
-    const rows = json.FormattedQuoteResult?.FormattedQuote ?? []
+    const rows = await fetchCnbcRows(symbols)
 
     const out: FetchedQuote[] = []
     for (const row of rows) {
-      // code !== 0 表示该代码查不到，跳过（让备源去试）
-      if (row.code !== 0 && row.code !== '0') continue
-      const symbol = typeof row.symbol === 'string' ? row.symbol.toUpperCase() : null
+      const symbol = cnbcSymbol(row)
       const price = parseNum(row.last)
       if (!symbol || price === null) continue
 
@@ -81,10 +100,35 @@ const cnbcSource: QuoteSource = {
         exchange: typeof row.exchange === 'string' ? row.exchange : null,
         currency: typeof row.currencyCode === 'string' ? row.currencyCode : null,
         source: 'cnbc',
+        securityType: cnbcSecurityType(row),
       })
     }
     return out
   },
+}
+
+interface NasdaqQuoteResponse {
+  data?: {
+    symbol?: string
+    companyName?: string
+    exchange?: string
+    primaryData?: Record<string, unknown>
+  }
+  status?: { bCodeMessage?: { code?: number; errorMessage?: string }[] | null }
+}
+
+async function fetchNasdaqInstrument(symbol: string) {
+  const url = `https://api.nasdaq.com/api/quote/${encodeURIComponent(symbol)}/info`
+  const stock = (await getJson(`${url}?assetclass=stocks`)) as NasdaqQuoteResponse
+  const unknownStock = stock.status?.bCodeMessage?.some(
+    (issue) => issue.code === 1001 || /symbol not exists/i.test(issue.errorMessage ?? ''),
+  )
+  // 类型未知时先查股票端点。只有明确未收录时才查 ETF。
+  if (unknownStock) {
+    const etf = (await getJson(`${url}?assetclass=etf`)) as NasdaqQuoteResponse
+    return { data: etf.data, securityType: 'ETF' as const }
+  }
+  return { data: stock.data, securityType: 'STOCK' as const }
 }
 
 /** Nasdaq：备源，一次只能查一个代码。 */
@@ -94,25 +138,7 @@ const nasdaqSource: QuoteSource = {
   async fetch(symbols) {
     const symbol = symbols[0]
     if (!symbol) return []
-    const url = `https://api.nasdaq.com/api/quote/${encodeURIComponent(symbol)}/info`
-    type NasdaqQuoteResponse = {
-      data?: {
-        symbol?: string
-        companyName?: string
-        exchange?: string
-        primaryData?: Record<string, unknown>
-      }
-      status?: { bCodeMessage?: { code?: number; errorMessage?: string }[] | null }
-    }
-    const stock = (await getJson(`${url}?assetclass=stocks`)) as NasdaqQuoteResponse
-    const unknownStock = stock.status?.bCodeMessage?.some(
-      (issue) => issue.code === 1001 || /symbol not exists/i.test(issue.errorMessage ?? ''),
-    )
-    // 标的表没有单独的 ETF 类型。股票端点明确不收录时再查 ETF。
-    const json = unknownStock
-      ? (await getJson(`${url}?assetclass=etf`)) as NasdaqQuoteResponse
-      : stock
-    const data = json.data
+    const { data, securityType } = await fetchNasdaqInstrument(symbol)
     const price = parseNum(data?.primaryData?.lastSalePrice)
     if (!data || price === null) return []
 
@@ -131,6 +157,7 @@ const nasdaqSource: QuoteSource = {
         exchange: data.exchange ?? null,
         currency: 'USD',
         source: 'nasdaq',
+        securityType,
       },
     ]
   },
@@ -143,6 +170,33 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
   return out
+}
+
+/** 补录旧持仓的证券类型，允许没有现价的标的返回元数据。 */
+export async function lookupSecurityTypes(symbols: readonly string[]): Promise<Map<string, SecurityType>> {
+  const wanted = new Set(symbols)
+  const result = new Map<string, SecurityType>()
+  for (const group of chunk(chunk([...wanted], CNBC_BATCH_SIZE), 4)) {
+    const settled = await Promise.allSettled(group.map(fetchCnbcRows))
+    for (const batch of settled) {
+      if (batch.status !== 'fulfilled') continue
+      for (const row of batch.value) {
+        const symbol = cnbcSymbol(row)
+        const type = cnbcSecurityType(row)
+        if (symbol && wanted.has(symbol) && type !== null) result.set(symbol, type)
+      }
+    }
+  }
+  const missing = [...wanted].filter((symbol) => !result.has(symbol))
+  for (const group of chunk(missing, 4)) {
+    await Promise.allSettled(group.map(async (symbol) => {
+      const { data, securityType } = await fetchNasdaqInstrument(symbol)
+      if (typeof data?.symbol === 'string' && data.symbol.toUpperCase() === symbol) {
+        result.set(symbol, securityType)
+      }
+    }))
+  }
+  return result
 }
 
 /**

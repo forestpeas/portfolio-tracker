@@ -11,6 +11,7 @@ import type {
   CryptoSnapshot,
   CryptoSnapshotPreview,
   FundsOverview,
+  HoldingSecurityTypes,
   ManualHistoricalPrice,
   Platform,
   PortfolioResponse,
@@ -161,8 +162,14 @@ export const api = {
   getFundsOverview: () => request<FundsOverview>('/cash-flows/overview'),
 
   // 组合
-  getPortfolio: (refresh = false) =>
-    request<PortfolioResponse>(`/portfolio${refresh ? '?refresh=1' : ''}`),
+  getPortfolio: ({ refresh = false, includeSecurityTypes = false } = {}) => {
+    const query = new URLSearchParams()
+    if (refresh) query.set('refresh', '1')
+    if (includeSecurityTypes) query.set('securityTypes', '1')
+    return request<PortfolioResponse>(`/portfolio${query.size ? `?${query}` : ''}`)
+  },
+  getHoldingSecurityTypes: (includeClosed: boolean) =>
+    request<HoldingSecurityTypes>(`/portfolio/security-types${includeClosed ? '?includeClosed=1' : ''}`),
 
   // 每日净值快照
   /**

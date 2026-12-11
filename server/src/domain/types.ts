@@ -44,7 +44,10 @@ export interface Platform {
   createdAt: string
 }
 
+export type SecurityType = 'STOCK' | 'ETF'
+
 export interface Instrument {
+  securityType: SecurityType | null
   symbol: string
   name: string | null
   exchange: string | null

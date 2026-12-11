@@ -324,7 +324,7 @@ export async function fetchHistoricalPrices(
     stockResult = await requestNasdaqHistorical(symbol, 'stocks', from, to)
     if (stockResult.length > 0) return stockResult
   } catch (error) {
-    // instruments 尚未区分股票和 ETF。只有供应商明确表示股票端点不收录
+    // 证券类型未知时先查股票端点。只有供应商明确表示股票端点不收录
     // 该代码时才切换类型；超时、HTTP 和协议故障必须留给上层重试。
     if (!(error instanceof NasdaqSymbolNotFoundError)) throw error
   }

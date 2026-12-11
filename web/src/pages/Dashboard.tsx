@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import { EmptyState } from '../components/EmptyState'
@@ -14,7 +14,7 @@ import {
 import { ReturnsCurve } from '../components/ReturnsCurve'
 import { errorMessage, useAsyncData } from '../hooks/useAsyncData'
 import { useSnapshots } from '../hooks/useSnapshots'
-import type { Holding, OptionCoverageStatus } from '../types'
+import type { Holding, HoldingSecurityTypes, OptionCoverageStatus } from '../types'
 import {
   dividendClass,
   formatMoney,
@@ -95,7 +95,9 @@ function coverageMeta(status: OptionCoverageStatus | null, right: Holding['optio
 }
 
 export function Dashboard() {
-  const { data, loading, error, reload, setError } = useAsyncData(() => api.getPortfolio())
+  const { data, loading, error, reload, setError } = useAsyncData(() =>
+    api.getPortfolio({ includeSecurityTypes: true }),
+  )
   // 缩略图固定看近三月，不给这一页加区间切换：需要挑区间的人已经该去分析页了。
   // 起点在每次渲染时都算一遍会得到同一个字符串（todayLocal 一天内不变），
   // 所以 useSnapshots 的依赖不会因此反复触发。
@@ -109,7 +111,22 @@ export function Dashboard() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [refreshing, setRefreshing] = useState(false)
   const [showClosed, setShowClosed] = useState(false)
+  const [enrichedSecurityTypes, setEnrichedSecurityTypes] = useState<HoldingSecurityTypes>({})
   const [editingPrice, setEditingPrice] = useState<{ symbol: string; value: string } | null>(null)
+
+  useEffect(() => {
+    if (!data) return
+    const visible = showClosed ? [...data.holdings, ...data.closedHoldings] : data.holdings
+    if (!visible.some((h) => h.assetClass === 'STOCK' && !data.securityTypes?.[h.symbol])) return
+
+    let active = true
+    api.getHoldingSecurityTypes(showClosed).then((types) => {
+      if (active) setEnrichedSecurityTypes((previous) => ({ ...previous, ...types }))
+    }).catch(() => {
+      // 补录失败时继续显示已加载的持仓，缺少分类的标的留在「类型待确认」。
+    })
+    return () => { active = false }
+  }, [data, showClosed])
 
   const toggle = (symbol: string) => {
     setExpanded((prev) => {
@@ -164,14 +181,16 @@ export function Dashboard() {
   const all = showClosed
     ? [...(data?.holdings ?? []), ...(data?.closedHoldings ?? [])]
     : data?.holdings ?? []
-  // 期权和股票在同一张表里对不上：数量单位是张不是股，成本价和现价都按每股权利金
-  // 报价（一张 = 100 股），分红和今日涨跌两列对期权永远是空的，还多一个股票没有的
-  // 到期日。混排的结果是两种行互相解释不通，所以拆成两块各用各的表头。
-  const stocks = all.filter((h) => !isOption(h))
+  const securities = all.filter((h) => !isOption(h))
   const options = all.filter((h) => isOption(h))
-  // 没有期权时不拆块：「股票持仓」这个标题只有在旁边真有另一类资产时才有意义，
-  // 否则它是在解释一个不存在的对比。
-  const showStocks = options.length === 0 || stocks.length > 0
+  const securityTypes = { ...enrichedSecurityTypes, ...data?.securityTypes }
+  const securityGroups = [
+    { title: '个股持仓', holdings: securities.filter((h) => securityTypes[h.symbol] === 'STOCK') },
+    { title: 'ETF 持仓', holdings: securities.filter((h) => securityTypes[h.symbol] === 'ETF') },
+    { title: '类型待确认', holdings: securities.filter((h) => !securityTypes[h.symbol]) },
+  ].filter(({ holdings }) => holdings.length > 0)
+  const [firstSecurityGroup] = securityGroups
+  const optionsFirst = !firstSecurityGroup && options.length > 0
   // 期权到期不会自动归零——持仓要等用户补一笔终结事件。所以「已过期还挂着」
   // 是一条待办，光靠行内的倒计时不够，得在区块顶上说一次。
   // 空头同样要算进来：卖出的合约过期后不补一笔到期作废或被指派，回补负债会
@@ -217,11 +236,13 @@ export function Dashboard() {
   const showsAssets = cashTracked || cashPartial
 
   const closedCount = data?.closedHoldings.length ?? 0
-  // 已清仓的股票和期权分属两块，但开关只有一个——挂在先出现的那一块上，
-  // 否则期权独占的组合里这个按钮会跟着空的股票区块一起消失。
   const closedToggle =
     closedCount > 0 ? (
-      <button className="btn btn--ghost btn--sm" onClick={() => setShowClosed((v) => !v)}>
+      <button
+        className="btn btn--ghost btn--sm"
+        aria-expanded={showClosed}
+        onClick={() => setShowClosed((v) => !v)}
+      >
         {showClosed ? '隐藏已清仓' : `显示已清仓（${closedCount}）`}
       </button>
     ) : null
@@ -404,18 +425,26 @@ export function Dashboard() {
       </section>
 
       <div className="dashboard-grid">
-        <div className="dashboard-holdings">
-          {showStocks && (
-            <div>
-              <div className="section-head">
-                <h2 className="section-head__title">{options.length > 0 ? '股票持仓' : '持仓明细'}</h2>
-                <div className="topbar__spacer" />
-                {closedToggle}
-              </div>
+        <section className="dashboard-positions" aria-label="持仓明细">
+          <div className="section-head">
+            <h2 className="section-head__title">
+              {firstSecurityGroup?.title ?? (optionsFirst ? '期权持仓' : '持仓明细')}
+            </h2>
+            {optionsFirst && <span className="section-head__count">{optionCount}</span>}
+            <div className="topbar__spacer" />
+            {closedToggle}
+          </div>
+          {securityGroups.map(({ title, holdings }, index) => (
+            <div className="dashboard-positions__group" key={title}>
+              {index > 0 && (
+                <div className="section-head">
+                  <h2 className="section-head__title">{title}</h2>
+                </div>
+              )}
 
               <div className="table-wrap">
                 <div className="table-scroll">
-                  <table>
+                  <table aria-label={title}>
                     <thead>
                       <tr>
                         <th>标的</th>
@@ -430,7 +459,7 @@ export function Dashboard() {
                       </tr>
                     </thead>
                     <tbody>
-                      {stocks.map((h) => (
+                      {holdings.map((h) => (
                         <HoldingRows
                           key={h.symbol}
                           holding={h}
@@ -442,15 +471,20 @@ export function Dashboard() {
                     </tbody>
                   </table>
                 </div>
-                {loading && <EmptyState icon={false}>加载中…</EmptyState>}
-                {!loading && stocks.length === 0 && (
-                  <EmptyState>
-                    还没有持仓。
-                    <br />
-                    先在「平台管理」创建平台，再到「交易流水」录入买入记录。
-                  </EmptyState>
-                )}
               </div>
+            </div>
+          ))}
+          {all.length === 0 && (
+            <div className="table-wrap">
+              {loading ? (
+                <EmptyState icon={false}>加载中…</EmptyState>
+              ) : (
+                <EmptyState>
+                  还没有持仓。
+                  <br />
+                  先在「平台管理」创建平台，再到「交易流水」录入买入记录。
+                </EmptyState>
+              )}
             </div>
           )}
 
@@ -458,15 +492,13 @@ export function Dashboard() {
             * 每股权利金（一张对应 100 股），分红和今日涨跌两列对期权永远是空的，
             * 还多一个股票没有的到期日。硬塞进同一张表，两种行会互相解释不通。 */}
           {options.length > 0 && (
-            <div>
-              <div className="section-head">
-                <h2 className="section-head__title">期权持仓</h2>
-                {/* 多空各几个要摆在标题旁：卖出的合约是负债不是资产，
-                  * 一个合并的总数会让人以为这一整块都是自己买来的东西。 */}
-                <span className="section-head__count">{optionCount}</span>
-                <div className="topbar__spacer" />
-                {!showStocks && closedToggle}
-              </div>
+            <div className="dashboard-positions__group">
+              {!optionsFirst && (
+                <div className="section-head">
+                  <h2 className="section-head__title">期权持仓</h2>
+                  <span className="section-head__count">{optionCount}</span>
+                </div>
+              )}
 
               {/* 到期不会自动平仓：合约过期后持仓还挂在这里，得补一笔终结事件
                 * 才会归零。不说一句的话，这些行看起来就只是「行情没更新」。 */}
@@ -511,7 +543,7 @@ export function Dashboard() {
 
               <div className="table-wrap">
                 <div className="table-scroll">
-                  <table>
+                  <table aria-label="期权持仓">
                     <thead>
                       <tr>
                         <th>合约</th>
@@ -552,7 +584,7 @@ export function Dashboard() {
               </div>
             </div>
           )}
-        </div>
+        </section>
 
         <div className="card">
           <h2 className="card__title">平台分布</h2>

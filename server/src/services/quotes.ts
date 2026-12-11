@@ -117,6 +117,7 @@ function writeFetched(q: FetchedQuote): void {
     name: q.name,
     exchange: q.exchange,
     currency: q.currency,
+    securityType: q.securityType,
   })
 }
 
